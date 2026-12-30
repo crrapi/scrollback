@@ -7,7 +7,7 @@ VERSION=$(node -p "require('./manifest.json').version")
 OUT="dist/scrollback-$VERSION.zip"
 mkdir -p dist
 rm -f "$OUT"
-zip -qr -X "$OUT" manifest.json src popup library ui icons -x '*.DS_Store'
+zip -qr -X "$OUT" manifest.json src popup library welcome ui icons -x '*.DS_Store'
 echo "$OUT ($(du -h "$OUT" | cut -f1))"
 unzip -l "$OUT" | tail -n +4 | sed '$d' | sed '$d' | awk '{print "  " $4}'
 

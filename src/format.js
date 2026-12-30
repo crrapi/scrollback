@@ -1,16 +1,15 @@
 /*
  * format.js — shared by the content script, the service worker, the popup and
  * the library page. Single source of truth for snowflake math, URL parsing,
- * time-window slicing and every exporter. Exposes self.SBFormat.
+ * time-window slicing, span coverage and every exporter. Exposes self.SBFormat.
  */
 (function (root) {
   var DISCORD_EPOCH = 1420070400000;
-  var VERSION = '2.0.1';
+  var VERSION = '2.1.0';
 
   // ---------- snowflakes ----------
   var SNOWFLAKE = /^\d{15,21}$/;
   function isId(id) { return typeof id === 'string' && SNOWFLAKE.test(id); }
-  // zero-padded so plain string order equals numeric order (IndexedDB keys)
   function sortKey(id) { return String(id).padStart(21, '0'); }
   function snowflakeForMs(ms) {
     return ((BigInt(Math.floor(ms)) - BigInt(DISCORD_EPOCH)) << 22n).toString();
@@ -19,15 +18,10 @@
     try { return Number((BigInt(id) >> 22n) + BigInt(DISCORD_EPOCH)); } catch (e) { return NaN; }
   }
   function cmpId(a, b) { a = BigInt(a); b = BigInt(b); return a < b ? -1 : a > b ? 1 : 0; }
-  // days <= 0 means "all time"
   function cutoffMs(days, now) { return days > 0 ? (now || Date.now()) - days * 86400000 : -Infinity; }
-  // snowflake a job must reach back to; '0' is the channel start
   function cutoffId(days, now) { return days > 0 ? snowflakeForMs(cutoffMs(days, now)) : '0'; }
 
   // ---------- gap-free spans ----------
-  // A span { lo, hi } says every message with lo <= id <= hi is saved, with no
-  // gaps. lo '0' means the span reaches the start of the channel. Spans that
-  // overlap or touch merge, so the list stays sorted and disjoint.
   function mergeSpan(spans, s) {
     var lo = s.lo, hi = s.hi, out = [];
     (spans || []).forEach(function (x) {
@@ -47,15 +41,24 @@
     }
     return null;
   }
-  // true when saved history runs gap-free from `fromId` back to `toId`
   function spanCovers(spans, fromId, toId) {
     var x = spanAt(spans, fromId);
     return !!x && cmpId(x.lo, toId) <= 0;
   }
+  function spanSummary(spans, reachedStart) {
+    var list = Array.isArray(spans) ? spans : [];
+    if (!list.length) {
+      return reachedStart
+        ? { status: 'complete', gaps: 0, label: 'From start' }
+        : { status: 'empty', gaps: 0, label: 'Partial' };
+    }
+    var gaps = Math.max(0, list.length - 1);
+    if (gaps > 0) return { status: 'gaps', gaps: gaps, label: gaps === 1 ? '1 gap' : gaps + ' gaps' };
+    if (reachedStart || list[0].lo === '0') return { status: 'complete', gaps: 0, label: 'Complete from start' };
+    return { status: 'continuous', gaps: 0, label: 'Gap-free' };
+  }
 
   // ---------- discord.com URLs ----------
-  // /channels/@me/<dm>, /channels/<guild>/<channel>, /channels/<guild>/<channel>/<message>,
-  // /channels/<guild>/<channel>/threads/<thread>
   function parseLocation(pathname) {
     var m = /^\/channels\/(@me|\d+)\/(\d+)(?:\/threads\/(\d+))?/.exec(pathname || '');
     if (!m) return { guildId: null, channelId: null };
@@ -68,14 +71,26 @@
     if (m.id) return msFromSnowflake(m.id);
     return NaN;
   }
-  // keep rows newer than the cutoff; rows with no parseable time are kept
   function sliceDays(rows, days) {
     if (!(days > 0)) return rows.slice();
     var c = cutoffMs(days);
     return rows.filter(function (m) { var t = rowMs(m); return isNaN(t) ? true : t >= c; });
   }
-  // true when the oldest stored row already reaches back past the cutoff, or
-  // the channel start was reached earlier (meta.complete)
+  function sliceRange(rows, opts) {
+    if (!opts) return rows.slice();
+    var hasFrom = typeof opts.fromMs === 'number' && !isNaN(opts.fromMs);
+    var hasTo = typeof opts.toMs === 'number' && !isNaN(opts.toMs);
+    if (hasFrom || hasTo) {
+      return rows.filter(function (m) {
+        var t = rowMs(m);
+        if (isNaN(t)) return true;
+        if (hasFrom && t < opts.fromMs) return false;
+        if (hasTo && t > opts.toMs) return false;
+        return true;
+      });
+    }
+    return sliceDays(rows, opts.days || 0);
+  }
   function isCoveredBack(rows, days, meta) {
     if (meta && meta.reachedStart) return true;
     if (!(days > 0) || !rows || !rows.length) return false;
@@ -90,11 +105,45 @@
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
     });
   }
-  // only http(s) links survive into exported HTML
   function safeUrl(u) {
     try { var p = new URL(u); return p.protocol === 'https:' || p.protocol === 'http:' ? p.href : null; } catch (e) { return null; }
   }
-  // legacy rows stored replyTo as a bare id string
+  function attUrl(a) {
+    if (!a) return null;
+    return safeUrl(typeof a === 'string' ? a : a.url);
+  }
+  function attName(a) {
+    if (a && typeof a === 'object' && a.name) return String(a.name);
+    var u = attUrl(a);
+    if (!u) return 'attachment';
+    try { return decodeURIComponent(new URL(u).pathname.split('/').pop() || 'attachment'); }
+    catch (e) { return u.split('/').pop().split('?')[0] || 'attachment'; }
+  }
+  function fmtBytes(n) {
+    if (!(n > 0)) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+  function attInfo(a) {
+    var u = attUrl(a);
+    if (!u) return null;
+    return {
+      url: u,
+      name: attName(a),
+      size: a && typeof a === 'object' && typeof a.size === 'number' ? a.size : null,
+      type: a && typeof a === 'object' && typeof a.type === 'string' ? a.type : null
+    };
+  }
+  function normAttachments(list) {
+    return (Array.isArray(list) ? list : []).map(attInfo).filter(Boolean);
+  }
+  var MEDIA_RE = /\.(png|jpe?g|gif|webp|avif|bmp|mp4|mov|webm|mkv|mp3|ogg|wav|m4a)(\?|$)/i;
+  var IMG_RE = /\.(png|jpe?g|gif|webp|avif|bmp)(\?|$)/i;
+  var VID_RE = /\.(mp4|mov|webm)(\?|$)/i;
+  var AUD_RE = /\.(mp3|ogg|wav|m4a)(\?|$)/i;
+  function isMediaUrl(u) { return typeof u === 'string' && MEDIA_RE.test(u); }
+
   function normReply(r) { return typeof r === 'string' ? { id: r, unavailable: true } : r; }
   function pad2(n) { return n < 10 ? '0' + n : '' + n; }
   function fmtTime(ts, opts) {
@@ -114,81 +163,137 @@
       return { emoji: x.emoji, count: x.count, who: who && who.length ? who : null };
     });
   }
+  function pollLine(p) {
+    if (!p || !p.question) return '';
+    var ans = (p.answers || []).map(function (a) {
+      return a.text + (typeof a.count === 'number' ? ' (' + a.count + ')' : '');
+    }).join(', ');
+    return p.question + (ans ? ' — ' + ans : '');
+  }
+  function rangeLabel(meta) {
+    meta = meta || {};
+    if (meta.fromMs || meta.toMs) {
+      var a = meta.fromMs ? day(meta.fromMs) : 'start';
+      var b = meta.toMs ? day(meta.toMs) : 'now';
+      return a + ' to ' + b;
+    }
+    return meta.days > 0 ? 'last ' + meta.days + 'd' : 'all captured';
+  }
   function header(rows, meta) {
     meta = meta || {};
-    var range = meta.days > 0 ? 'last ' + meta.days + 'd' : 'all captured';
-    return { title: meta.title || 'Discord channel', line: rows.length + ' messages, ' + range + ', exported ' + new Date().toISOString() };
+    return { title: meta.title || 'Discord channel', line: rows.length + ' messages, ' + rangeLabel(meta) + ', exported ' + new Date().toISOString() };
   }
 
-  // ---------- exporters ----------
-  function text(rows, meta) {
-    meta = meta || {};
-    var h = header(rows, meta);
-    return '# ' + h.title + '\n# ' + h.line + '\n\n' + rows.map(function (m) {
+  // ---------- single-channel exporters ----------
+  function textRows(rows, meta) {
+    return rows.map(function (m) {
       var out = '', r = normReply(m.replyTo);
-      if (r && (r.author || r.content)) {
-        out += '  ↳ reply to ' + (r.author || '?') + ': ' + (oneLine(r.content, 160) || '[no text / attachment only]') + '\n';
+      if (r && (r.author || r.content || (r.attachments && r.attachments.length))) {
+        var rTxt = oneLine(r.content, 160) || (r.attachments && r.attachments.length ? '[attachment]' : '[no text / attachment only]');
+        out += '  ↳ reply to ' + (r.author || '?') + ': ' + rTxt + '\n';
       } else if (r && r.id) {
         out += '  ↳ reply to message ' + r.id + ' [not loaded]\n';
       }
       out += '[' + fmtTime(m.ts, meta) + '] ' + m.author + (m.bot ? ' (bot)' : '') + ': ' + (m.content || '');
       if (m.editedTs) out += ' (edited)';
-      if (m.attachments && m.attachments.length) out += '\n  ' + m.attachments.join('\n  ');
+      normAttachments(m.attachments).forEach(function (a) {
+        out += '\n  ' + a.url + (a.size ? ' (' + a.name + ', ' + fmtBytes(a.size) + ')' : '');
+      });
       (m.embeds || []).forEach(function (e) {
         if (!e || typeof e !== 'object') return;
         var p = [e.title, e.description].filter(Boolean).join(' — ');
         if (p || e.url) out += '\n  [embed: ' + p + (e.url ? ' <' + e.url + '>' : '') + ']';
       });
+      (m.forwards || []).forEach(function (f) {
+        if (!f) return;
+        var fp = oneLine(f.content, 400);
+        var fa = normAttachments(f.attachments).map(function (a) { return a.url; }).join(' ');
+        out += '\n  [forwarded' + (f.ts ? ' ' + fmtTime(f.ts, meta) : '') + ': ' + [fp, fa].filter(Boolean).join(' ') + ']';
+      });
+      if (m.poll && m.poll.question) out += '\n  [poll: ' + pollLine(m.poll) + ']';
       if (m.stickers && m.stickers.length) out += '\n  [sticker: ' + m.stickers.join(', ') + ']';
       var rx = reactionList(m);
       if (rx.length) out += '\n  [reactions: ' + rx.map(function (x) {
         return x.emoji + '×' + x.count + (x.who ? ' (' + x.who.join(', ') + ')' : '');
       }).join(', ') + ']';
       return out;
-    }).join('\n') + '\n';
+    }).join('\n');
   }
 
-  function markdown(rows, meta) {
+  function text(rows, meta) {
     meta = meta || {};
-    var h = header(rows, meta), lastDay = null, out = ['# ' + h.title, '', '_' + h.line + '_', ''];
+    var h = header(rows, meta);
+    return '# ' + h.title + '\n# ' + h.line + '\n\n' + textRows(rows, meta) + '\n';
+  }
+
+  function markdownRows(rows, meta, dayHeading) {
+    var lastDay = null, out = [], hTag = dayHeading || '##';
     rows.forEach(function (m) {
       var d = day(rowMs(m));
-      if (d !== lastDay) { out.push('', '## ' + d, ''); lastDay = d; }
+      if (d !== lastDay) { out.push('', hTag + ' ' + d, ''); lastDay = d; }
       var r = normReply(m.replyTo);
-      if (r && (r.author || r.content)) out.push('> ↳ **' + (r.author || '?') + '**: ' + (oneLine(r.content, 160) || '_attachment_'));
+      if (r && (r.author || r.content || (r.attachments && r.attachments.length))) {
+        out.push('> ↳ **' + (r.author || '?') + '**: ' + (oneLine(r.content, 160) || '_attachment_'));
+      } else if (r && r.id) {
+        out.push('> ↳ _reply to ' + r.id + ' (not loaded)_');
+      }
       var body = (m.content || '').replace(/\n/g, '  \n');
       out.push('**' + m.author + '**' + (m.bot ? ' `bot`' : '') + ' · ' + fmtTime(m.ts, meta) + (m.editedTs ? ' _(edited)_' : '') + '  ');
       if (body) out.push(body + '  ');
-      (m.attachments || []).forEach(function (u) { out.push('[' + (u.split('/').pop().split('?')[0] || 'attachment') + '](' + u + ')  '); });
+      normAttachments(m.attachments).forEach(function (a) {
+        out.push('[' + a.name + '](' + a.url + ')' + (a.size ? ' _(' + fmtBytes(a.size) + ')_' : '') + '  ');
+      });
       (m.embeds || []).forEach(function (e) {
         if (!e) return; var p = [e.title, e.description].filter(Boolean).join(' — ');
         if (p || e.url) out.push('> ' + oneLine(p, 300) + (e.url ? ' <' + e.url + '>' : ''));
       });
+      (m.forwards || []).forEach(function (f) {
+        if (!f) return;
+        var fp = oneLine(f.content, 400);
+        var fa = normAttachments(f.attachments).map(function (a) { return '[' + a.name + '](' + a.url + ')'; }).join(' ');
+        out.push('> _Forwarded' + (f.ts ? ' · ' + fmtTime(f.ts, meta) : '') + ':_ ' + [fp, fa].filter(Boolean).join(' '));
+      });
+      if (m.poll && m.poll.question) out.push('> **Poll:** ' + pollLine(m.poll));
+      if (m.stickers && m.stickers.length) out.push('_Sticker: ' + m.stickers.join(', ') + '_  ');
       var rx = reactionList(m);
-      if (rx.length) out.push(rx.map(function (x) { return x.emoji + ' ' + x.count; }).join(' · '));
+      if (rx.length) out.push(rx.map(function (x) {
+        return x.emoji + ' ' + x.count + (x.who ? ' (' + x.who.join(', ') + ')' : '');
+      }).join(' · '));
       out.push('');
     });
     return out.join('\n');
   }
 
+  function markdown(rows, meta) {
+    meta = meta || {};
+    var h = header(rows, meta);
+    return ['# ' + h.title, '', '_' + h.line + '_', ''].join('\n') + markdownRows(rows, meta, '##');
+  }
+
   function csvCell(v) {
     var s = v == null ? '' : String(v);
-    // leading = + - @ would run as a formula in Excel / Sheets
     if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
+  function csvRowData(m, meta) {
+    var r = normReply(m.replyTo) || {};
+    var content = m.content || '';
+    if (!content && m.forwards && m.forwards.length) {
+      content = m.forwards.map(function (f) { return '[forwarded] ' + (f.content || ''); }).join(' ').trim();
+    }
+    if (!content && m.poll && m.poll.question) content = '[poll] ' + pollLine(m.poll);
+    return [
+      m.id, fmtTime(m.ts, meta), m.editedTs || '', m.author, m.authorId || '', m.bot ? 1 : 0, content,
+      r.id || '', r.author || '', normAttachments(m.attachments).map(function (a) { return a.url; }).join(' '),
+      (m.stickers || []).join(' '),
+      reactionList(m).map(function (x) { return x.emoji + ':' + x.count; }).join(' ')
+    ];
+  }
   function csv(rows, meta) {
-    var cols = ['id', 'timestamp', 'edited', 'author', 'author_id', 'bot', 'content', 'reply_to_id', 'reply_to_author', 'attachments', 'reactions'];
+    var cols = ['id', 'timestamp', 'edited', 'author', 'author_id', 'bot', 'content', 'reply_to_id', 'reply_to_author', 'attachments', 'stickers', 'reactions'];
     var lines = [cols.join(',')];
-    rows.forEach(function (m) {
-      var r = normReply(m.replyTo) || {};
-      lines.push([
-        m.id, fmtTime(m.ts, meta), m.editedTs || '', m.author, m.authorId || '', m.bot ? 1 : 0, m.content || '',
-        r.id || '', r.author || '', (m.attachments || []).join(' '),
-        reactionList(m).map(function (x) { return x.emoji + ':' + x.count; }).join(' ')
-      ].map(csvCell).join(','));
-    });
-    return '﻿' + lines.join('\r\n') + '\r\n';
+    rows.forEach(function (m) { lines.push(csvRowData(m, meta).map(csvCell).join(',')); });
+    return '\ufeff' + lines.join('\r\n') + '\r\n';
   }
 
   function json(rows, meta) {
@@ -196,59 +301,157 @@
     return JSON.stringify({
       exporter: 'Scrollback', version: VERSION, exportedAt: new Date().toISOString(),
       channel: { id: meta.channelId || null, guildId: meta.guildId || null, title: meta.title || null },
-      range: meta.days > 0 ? { lastDays: meta.days } : 'all-captured',
+      range: meta.days > 0 ? { lastDays: meta.days } : (meta.fromMs || meta.toMs ? { fromMs: meta.fromMs || null, toMs: meta.toMs || null } : 'all-captured'),
       count: rows.length, messages: rows
     }, null, 2);
   }
 
-  function html(rows, meta) {
-    meta = meta || {};
-    var h = header(rows, meta), lastDay = null;
-    var body = rows.map(function (m) {
+  var HTML_CSS =
+    ':root{color-scheme:light dark;--bg:#fff;--fg:#15171c;--mut:#5f6675;--line:#e3e5eb;--acc:#4752c4;--chip:#f0f2f7;--card:#f7f8fb}\n' +
+    '@media (prefers-color-scheme:dark){:root{--bg:#141518;--fg:#e7e9ee;--mut:#8b91a0;--line:#282b33;--chip:#22252d;--card:#1b1d23;--acc:#7c86ff}}\n' +
+    'body{font:15px/1.5 system-ui,-apple-system,sans-serif;margin:0 auto;padding:2rem 1rem 4rem;max-width:860px;background:var(--bg);color:var(--fg)}\n' +
+    'h1{font-size:1.35rem;margin:0}.sub{color:var(--mut);font-size:.85rem;margin:.25rem 0 1.25rem}\n' +
+    '.toc{display:flex;flex-wrap:wrap;gap:.4rem;padding:.75rem;background:var(--card);border:1px solid var(--line);border-radius:8px;margin-bottom:1.5rem}\n' +
+    '.toc a{font-size:.85rem;padding:.2rem .55rem;border-radius:6px;background:var(--chip);text-decoration:none;color:var(--fg)}\n' +
+    '.toc a:hover{color:var(--acc)}.ch-hd{margin:2rem 0 .5rem;padding-bottom:.4rem;border-bottom:2px solid var(--line);font-size:1.1rem}\n' +
+    'h2.day{position:sticky;top:0;background:var(--bg);font-size:.78rem;color:var(--mut);margin:1.1rem 0 .25rem;padding:.25rem 0;border-bottom:1px solid var(--line)}\n' +
+    '.m{padding:.45rem 0}.hd{display:flex;gap:.5rem;align-items:baseline;flex-wrap:wrap}.a{font-weight:600}\n' +
+    '.bot{font-size:.65rem;background:var(--acc);color:#fff;border-radius:4px;padding:.05rem .35rem}\n' +
+    'time{color:var(--mut);font-size:.75rem;font-variant-numeric:tabular-nums}.c{white-space:pre-wrap;overflow-wrap:anywhere}\n' +
+    '.rep{color:var(--mut);font-size:.82rem;border-left:3px solid var(--line);padding-left:.5rem;margin-bottom:.15rem}\n' +
+    '.at{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.35rem;align-items:flex-start}\n' +
+    '.at img,.at video{max-width:340px;max-height:260px;border-radius:6px;background:#000}\n' +
+    '.at audio{max-width:320px}.file{font-size:.84rem;color:var(--acc);background:var(--chip);padding:.2rem .5rem;border-radius:6px;text-decoration:none}\n' +
+    '.emb,.fwd,.poll{font-size:.85rem;color:var(--mut);background:var(--card);border:1px solid var(--line);padding:.45rem .65rem;border-radius:6px;margin-top:.35rem}\n' +
+    '.fwd-lbl,.poll-q{font-weight:600;color:var(--fg);margin-bottom:.15rem}.poll ul{margin:.2rem 0 0;padding-left:1.1rem}\n' +
+    '.stk{font-size:.8rem;color:var(--mut);margin-top:.2rem}.rx{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.3rem;font-size:.82rem}\n' +
+    '.rx span{background:var(--chip);border-radius:8px;padding:.05rem .45rem}a{color:var(--acc)}';
+
+  function htmlShell(title, bodyHtml) {
+    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src https: data:; media-src https: data:; style-src \'unsafe-inline\'">' +
+      '<title>' + esc(title) + '</title><style>\n' + HTML_CSS + '\n</style></head><body>\n' +
+      bodyHtml + '\n</body></html>\n';
+  }
+
+  function renderHtmlAttachments(list) {
+    return normAttachments(list).map(function (a) {
+      var name = esc(a.name), url = esc(a.url);
+      if (IMG_RE.test(a.url)) return '<a href="' + url + '"><img loading="lazy" src="' + url + '" alt="' + name + '"></a>';
+      if (VID_RE.test(a.url)) return '<video controls preload="metadata" src="' + url + '"></video>';
+      if (AUD_RE.test(a.url)) return '<audio controls preload="metadata" src="' + url + '"></audio>';
+      return '<a class="file" href="' + url + '">' + name + (a.size ? ' (' + esc(fmtBytes(a.size)) + ')' : '') + '</a>';
+    }).join('');
+  }
+
+  function htmlMessages(rows, meta, idPrefix) {
+    var lastDay = null, pfx = idPrefix || 'm';
+    return rows.map(function (m) {
       var d = day(rowMs(m)), sep = '';
-      if (d !== lastDay) { sep = '<h2>' + d + '</h2>'; lastDay = d; }
+      if (d !== lastDay) { sep = '<h2 class="day">' + d + '</h2>'; lastDay = d; }
       var r = normReply(m.replyTo), rep = '';
-      if (r && (r.author || r.content)) rep = '<div class="rep">↳ <b>' + esc(r.author || '?') + '</b> ' + (esc(oneLine(r.content, 200)) || '<i>attachment</i>') + '</div>';
-      else if (r && r.id) rep = '<div class="rep">↳ reply to ' + esc(r.id) + ' <i>(not loaded)</i></div>';
-      var atts = (m.attachments || []).map(function (u) {
-        var s = safeUrl(u); if (!s) return '';
-        var name = esc(s.split('/').pop().split('?')[0] || 'attachment');
-        return /\.(png|jpe?g|gif|webp)(\?|$)/i.test(s)
-          ? '<a href="' + esc(s) + '"><img loading="lazy" src="' + esc(s) + '" alt="' + name + '"></a>'
-          : '<a class="file" href="' + esc(s) + '">' + name + '</a>';
-      }).join('');
+      if (r && (r.author || r.content || (r.attachments && r.attachments.length))) {
+        rep = '<div class="rep">↳ <b>' + esc(r.author || '?') + '</b> ' + (esc(oneLine(r.content, 200)) || '<i>attachment</i>') + '</div>';
+      } else if (r && r.id) {
+        rep = '<div class="rep">↳ reply to ' + esc(r.id) + ' <i>(not loaded)</i></div>';
+      }
+      var atts = renderHtmlAttachments(m.attachments);
       var emb = (m.embeds || []).map(function (e) {
         if (!e || typeof e !== 'object') return '';
         var p = [e.title, e.description].filter(Boolean).map(esc).join(' — '), u = safeUrl(e.url);
         return (p || u) ? '<div class="emb">' + p + (u ? ' <a href="' + esc(u) + '">link</a>' : '') + '</div>' : '';
       }).join('');
+      var fwds = (m.forwards || []).map(function (f) {
+        if (!f) return '';
+        var fa = renderHtmlAttachments(f.attachments);
+        return '<div class="fwd"><div class="fwd-lbl">Forwarded' + (f.ts ? ' · ' + esc(fmtTime(f.ts, meta)) : '') + '</div>' +
+          (f.content ? '<div class="c">' + esc(f.content) + '</div>' : '') + (fa ? '<div class="at">' + fa + '</div>' : '') + '</div>';
+      }).join('');
+      var poll = '';
+      if (m.poll && m.poll.question) {
+        var ans = (m.poll.answers || []).map(function (a) {
+          return '<li>' + esc(a.text) + (typeof a.count === 'number' ? ' (' + esc(a.count) + ')' : '') + '</li>';
+        }).join('');
+        poll = '<div class="poll"><div class="poll-q">Poll: ' + esc(m.poll.question) + '</div>' + (ans ? '<ul>' + ans + '</ul>' : '') + '</div>';
+      }
       var stk = (m.stickers && m.stickers.length) ? '<div class="stk">sticker: ' + esc(m.stickers.join(', ')) + '</div>' : '';
       var rx = reactionList(m);
       var rxh = rx.length ? '<div class="rx">' + rx.map(function (x) {
         return '<span' + (x.who ? ' title="' + esc(x.who.join(', ')) + '"' : '') + '>' + esc(x.emoji) + ' ' + esc(x.count) + '</span>';
       }).join('') + '</div>' : '';
-      return sep + '<div class="m" id="m' + esc(m.id) + '">' + rep +
+      return sep + '<div class="m" id="' + esc(pfx + m.id) + '">' + rep +
         '<div class="hd"><span class="a">' + esc(m.author) + '</span>' + (m.bot ? '<span class="bot">BOT</span>' : '') +
         '<time datetime="' + esc(m.ts) + '">' + esc(fmtTime(m.ts, meta)) + (m.editedTs ? ' (edited)' : '') + '</time></div>' +
-        '<div class="c">' + esc(m.content) + '</div>' + (atts ? '<div class="at">' + atts + '</div>' : '') + emb + stk + rxh + '</div>';
+        (m.content ? '<div class="c">' + esc(m.content) + '</div>' : '') +
+        (atts ? '<div class="at">' + atts + '</div>' : '') + emb + fwds + poll + stk + rxh + '</div>';
     }).join('\n');
-    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src https: data:; style-src \'unsafe-inline\'">' +
-      '<title>' + esc(h.title) + '</title><style>\n' +
-      ':root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#6b7280;--line:#e5e7eb;--acc:#5b5bd6;--chip:#f1f1f6}\n' +
-      '@media (prefers-color-scheme:dark){:root{--bg:#18191c;--fg:#e6e6e9;--mut:#9a9ba1;--line:#2c2e33;--chip:#26282d;--acc:#8d8df0}}\n' +
-      'body{font:15px/1.5 system-ui,sans-serif;margin:0 auto;padding:2rem 1rem;max-width:860px;background:var(--bg);color:var(--fg)}\n' +
-      'h1{font-size:1.3rem;margin:0}.sub{color:var(--mut);font-size:.85rem;margin:.25rem 0 1.5rem}\n' +
-      'h2{position:sticky;top:0;background:var(--bg);font-size:.8rem;color:var(--mut);margin:1.25rem 0 .25rem;padding:.25rem 0;border-bottom:1px solid var(--line)}\n' +
-      '.m{padding:.45rem 0}.hd{display:flex;gap:.5rem;align-items:baseline}.a{font-weight:600}\n' +
-      '.bot{font-size:.65rem;background:var(--acc);color:#fff;border-radius:4px;padding:0 .3rem}\n' +
-      'time{color:var(--mut);font-size:.75rem}.c{white-space:pre-wrap;overflow-wrap:anywhere}\n' +
-      '.rep{color:var(--mut);font-size:.82rem;border-left:3px solid var(--line);padding-left:.5rem;margin-bottom:.15rem}\n' +
-      '.at{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.3rem}.at img{max-width:320px;max-height:240px;border-radius:6px}\n' +
-      '.file{font-size:.85rem;color:var(--acc)}.emb{font-size:.85rem;color:var(--mut);border-left:3px solid var(--acc);padding-left:.5rem;margin-top:.3rem}\n' +
-      '.stk{font-size:.8rem;color:var(--mut)}.rx{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.3rem;font-size:.82rem}\n' +
-      '.rx span{background:var(--chip);border-radius:8px;padding:0 .45rem}a{color:var(--acc)}</style></head><body>\n' +
-      '<h1>' + esc(h.title) + '</h1><div class="sub">' + esc(h.line) + '</div>\n' + body + '\n</body></html>\n';
+  }
+
+  function html(rows, meta) {
+    meta = meta || {};
+    var h = header(rows, meta);
+    return htmlShell(h.title, '<h1>' + esc(h.title) + '</h1><div class="sub">' + esc(h.line) + '</div>\n' + htmlMessages(rows, meta, 'm'));
+  }
+
+  // ---------- multi-channel (server) exporters ----------
+  function renderServer(fmt, channels, meta) {
+    meta = meta || {};
+    var list = (channels || []).filter(function (c) { return c && c.rows && c.rows.length; });
+    var total = list.reduce(function (s, c) { return s + c.rows.length; }, 0);
+    var gName = meta.guildName || meta.title || 'Discord server';
+    var sub = total + ' messages across ' + list.length + ' channels, ' + rangeLabel(meta) + ', exported ' + new Date().toISOString();
+
+    if (fmt === 'json') {
+      return JSON.stringify({
+        exporter: 'Scrollback', version: VERSION, exportedAt: new Date().toISOString(),
+        server: { id: meta.guildId || null, name: gName },
+        range: meta.days > 0 ? { lastDays: meta.days } : 'all-captured',
+        channelCount: list.length, count: total,
+        channels: list.map(function (c) {
+          return {
+            channel: { id: c.id || null, guildId: meta.guildId || null, guildName: gName, title: c.title || c.id },
+            count: c.rows.length,
+            messages: c.rows
+          };
+        })
+      }, null, 2);
+    }
+
+    if (fmt === 'csv') {
+      var cols = ['channel_id', 'channel_name', 'id', 'timestamp', 'edited', 'author', 'author_id', 'bot', 'content', 'reply_to_id', 'reply_to_author', 'attachments', 'stickers', 'reactions'];
+      var lines = [cols.join(',')];
+      list.forEach(function (c) {
+        c.rows.forEach(function (m) {
+          lines.push([c.id || '', c.title || ''].concat(csvRowData(m, meta)).map(csvCell).join(','));
+        });
+      });
+      return '\ufeff' + lines.join('\r\n') + '\r\n';
+    }
+
+    if (fmt === 'html') {
+      var toc = '<nav class="toc">' + list.map(function (c, i) {
+        return '<a href="#ch-' + i + '">#' + esc(c.title || c.id) + ' (' + c.rows.length + ')</a>';
+      }).join('') + '</nav>';
+      var sections = list.map(function (c, i) {
+        return '<section id="ch-' + i + '"><h2 class="ch-hd">#' + esc(c.title || c.id) + ' <span class="sub">(' + c.rows.length + ' messages)</span></h2>\n' +
+          htmlMessages(c.rows, meta, 'c' + i + '-m') + '</section>';
+      }).join('\n');
+      return htmlShell(gName, '<h1>' + esc(gName) + '</h1><div class="sub">' + esc(sub) + '</div>\n' + toc + '\n' + sections);
+    }
+
+    if (fmt === 'md') {
+      var out = ['# ' + gName, '', '_' + sub + '_', ''];
+      list.forEach(function (c) {
+        out.push('---', '', '## #' + (c.title || c.id) + ' (' + c.rows.length + ')', '', markdownRows(c.rows, meta, '###'));
+      });
+      return out.join('\n');
+    }
+
+    // txt
+    var head = '# Server export: ' + gName + '\n# ' + sub + '\n\n';
+    return head + list.map(function (c) {
+      return '# #' + (c.title || c.id) + ' (' + c.rows.length + ' messages)\n\n' + textRows(c.rows, meta);
+    }).join('\n\n' + '='.repeat(60) + '\n\n') + '\n';
   }
 
   var FORMATS = {
@@ -267,9 +470,11 @@
 
   root.SBFormat = {
     VERSION: VERSION, isId: isId, sortKey: sortKey, snowflakeForMs: snowflakeForMs, msFromSnowflake: msFromSnowflake,
-    cmpId: cmpId, cutoffMs: cutoffMs, cutoffId: cutoffId, mergeSpan: mergeSpan, spanAt: spanAt, spanCovers: spanCovers, parseLocation: parseLocation, rowMs: rowMs, sliceDays: sliceDays,
-    isCoveredBack: isCoveredBack, esc: esc, safeUrl: safeUrl, normReply: normReply, day: day,
-    text: text, markdown: markdown, csv: csv, json: json, html: html,
+    cmpId: cmpId, cutoffMs: cutoffMs, cutoffId: cutoffId, mergeSpan: mergeSpan, spanAt: spanAt, spanCovers: spanCovers,
+    spanSummary: spanSummary, parseLocation: parseLocation, rowMs: rowMs, sliceDays: sliceDays, sliceRange: sliceRange,
+    isCoveredBack: isCoveredBack, esc: esc, safeUrl: safeUrl, attUrl: attUrl, attName: attName, attInfo: attInfo,
+    normAttachments: normAttachments, fmtBytes: fmtBytes, isMediaUrl: isMediaUrl, normReply: normReply, day: day,
+    text: text, markdown: markdown, csv: csv, json: json, html: html, renderServer: renderServer,
     FORMATS: FORMATS, render: render, slug: slug, filename: filename
   };
 })(typeof self !== 'undefined' ? self : globalThis);

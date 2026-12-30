@@ -72,9 +72,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // --- saved ranges come back instantly, with no scrolling and no fetches ---
   let before = apiCalls.length, t0 = Date.now();
+  const dlInst = page.waitForEvent('download', { timeout: 30e3 });
   let r = await sendJob('channel', 30);
+  await dlInst;
   ok(r.instant === true && Math.abs(r.count - expect30) <= 1 && apiCalls.length === before, `30d again is instant: ${r.count} msgs, ${apiCalls.length - before} fetches, ${Date.now() - t0}ms`);
+  const dlInstAll = page.waitForEvent('download', { timeout: 30e3 });
   r = await sendJob('channel', 0);
+  await dlInstAll;
   ok(r.instant === true && r.count === 600, 'full history again is instant: ' + r.count);
   const last = await sw.evaluate(() => SBDB.kvGet('lastResult'));
   ok(last && /full history/.test(last.title), 'instant result is kept for "Copy last job"');
@@ -82,7 +86,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // a fresh page load overlaps saved history, so it is still instant
   await page.reload(); await sleep(2500);
   before = apiCalls.length;
+  const dlInst90 = page.waitForEvent('download', { timeout: 30e3 });
   r = await sendJob('channel', 90);
+  await dlInst90;
   ok(r.instant === true && apiCalls.length === before, 'after a reload, 90d is instant: ' + r.count);
 
   // new messages since the last visit: only the gap gets loaded
@@ -106,13 +112,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ch = await sw.evaluate(() => SBDB.getChannel('222222222222222222'));
   ok(ch.spans.length === 1 && ch.spans[0].lo === '0' && ch.count === 720, `spans merged back into one: ${JSON.stringify(ch.spans)}, ${ch.count} stored`);
 
-  // --- server job ---
-  await sw.evaluate(() => SBDB.kvSet('settings', { format: 'md', mediaWithJobs: true, time: 'iso', pace: 'normal' }));
+  // --- server job (HTML format produces one valid document) ---
+  await sw.evaluate(() => SBDB.kvSet('settings', { format: 'html', mediaWithJobs: true, time: 'iso', pace: 'normal' }));
   const dl3 = page.waitForEvent('download', { timeout: 300e3 });
   await sendJob('server', 90);
   const d3 = await dl3;
-  const md = fs.readFileSync(await d3.path(), 'utf8');
-  ok(d3.suggestedFilename().endsWith('.md') && /#general/.test(md) && /#random/.test(md), 'server job exported general + random as markdown: ' + d3.suggestedFilename());
+  const htmlOut = fs.readFileSync(await d3.path(), 'utf8');
+  ok(d3.suggestedFilename().endsWith('.html') && (htmlOut.match(/<!doctype html>/gi) || []).length === 1 && /#general/.test(htmlOut) && /#random/.test(htmlOut), 'server job exported general + random as single valid HTML: ' + d3.suggestedFilename());
   const random = await sw.evaluate(() => SBDB.getChannel('333333333333333333'));
   ok(random && random.count === 30, 'random channel fully captured: ' + (random && random.count));
   await sleep(3000);
@@ -121,12 +127,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // --- library page ---
   await lib.reload(); await sleep(800);
-  const rowsShown = await lib.locator('#chats tbody tr').count();
+  const rowsShown = await lib.locator('#chats .chat-item').count();
   ok(rowsShown >= 3, 'library lists chats: ' + rowsShown);
-  await lib.locator('#chats tbody tr', { hasText: 'general' }).first().click();
+  await lib.locator('#chats .chat-item', { hasText: 'general' }).first().click();
   await lib.fill('#dSearch', 'msg 42 in');
   await sleep(200);
   ok((await lib.locator('#dList .msg').count()) === 1, 'library search finds one message');
+  // global search across all chats
+  await lib.click('#modeGlobal');
+  await lib.fill('#globalQuery', 'msg 12 in 333');
+  await sleep(400);
+  ok((await lib.locator('#globalHits .chat-item').count()) === 1, 'global search finds message in another chat');
   const backup = lib.waitForEvent('download');
   await lib.click('[data-tab=settings]'); await lib.click('#backup');
   const bk = JSON.parse(fs.readFileSync(await (await backup).path(), 'utf8'));

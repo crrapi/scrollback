@@ -99,3 +99,68 @@ test('spanCovers needs one gap-free span from the newest id back to the cutoff',
   assert.strictEqual(F.cutoffId(0), '0');
   assert.ok(F.cmpId(F.cutoffId(30), F.snowflakeForMs(Date.now())) < 0);
 });
+
+test('renderServer outputs valid single HTML, JSON, CSV, MD and TXT', () => {
+  const r1 = row(F.snowflakeForMs(Date.now() - 2000), { content: 'hello general' });
+  const r2 = row(F.snowflakeForMs(Date.now() - 1000), { channel_id: '333333333333333333', content: 'hello random' });
+  const chans = [
+    { id: '222222222222222222', title: 'general', rows: [r1] },
+    { id: '333333333333333333', title: 'random', rows: [r2] }
+  ];
+  const html = F.renderServer('html', chans, { guildId: '111111111111111111', guildName: 'My Server' });
+  assert.strictEqual((html.match(/<!doctype html>/gi) || []).length, 1);
+  assert.ok(html.includes('href="#ch-0"') && html.includes('href="#ch-1"'));
+  assert.ok(html.includes('hello general') && html.includes('hello random'));
+
+  const j = JSON.parse(F.renderServer('json', chans, { guildId: '111111111111111111', guildName: 'My Server' }));
+  assert.strictEqual(j.count, 2);
+  assert.strictEqual(j.channels.length, 2);
+
+  const c = F.renderServer('csv', chans, { guildName: 'My Server' });
+  assert.ok(c.includes('channel_id,channel_name,id,'));
+  assert.ok(c.includes('222222222222222222,general,'));
+  assert.ok(c.includes('333333333333333333,random,'));
+
+  const md = F.renderServer('md', chans, { guildName: 'My Server' });
+  assert.ok(md.includes('## #general') && md.includes('## #random'));
+});
+
+test('forwards, polls, stickers, reactionUsers and rich media render across formats', () => {
+  const r = row(F.snowflakeForMs(Date.now()), {
+    content: '',
+    attachments: [
+      { url: 'https://cdn.discordapp.com/a/1/photo.avif', name: 'photo.avif', size: 2048 },
+      { url: 'https://cdn.discordapp.com/a/1/clip.mp4', name: 'clip.mp4', size: 500000 },
+      'https://cdn.discordapp.com/a/1/voice.ogg'
+    ],
+    forwards: [{ ts: '2026-10-01T00:00:00Z', content: 'forwarded note', attachments: [] }],
+    poll: { question: 'Lunch?', answers: [{ text: 'Pizza', count: 4 }, { text: 'Sushi', count: 2 }] },
+    stickers: ['wave'],
+    reactions: [{ emoji: '👍', count: 2 }],
+    reactionUsers: { '👍': ['ann', 'bob'] }
+  });
+  const txt = F.text([r], { title: 'gen' });
+  assert.ok(txt.includes('forwarded note') && txt.includes('Lunch?') && txt.includes('Pizza (4)'));
+  const md = F.markdown([r], { title: 'gen' });
+  assert.ok(md.includes('Forwarded') && md.includes('Poll:') && md.includes('Sticker: wave') && md.includes('(ann, bob)'));
+  const html = F.html([r], { title: 'gen' });
+  assert.ok(html.includes('<img loading="lazy" src="https://cdn.discordapp.com/a/1/photo.avif"'));
+  assert.ok(html.includes('<video controls preload="metadata" src="https://cdn.discordapp.com/a/1/clip.mp4"'));
+  assert.ok(html.includes('<audio controls preload="metadata" src="https://cdn.discordapp.com/a/1/voice.ogg"'));
+  assert.ok(html.includes('forwarded note') && html.includes('Lunch?'));
+  const csv = F.csv([r]);
+  assert.ok(csv.includes('wave') && csv.includes('forwarded note'));
+});
+
+test('spanSummary and sliceRange', () => {
+  assert.strictEqual(F.spanSummary([{ lo: '0', hi: '500' }], true).status, 'complete');
+  assert.strictEqual(F.spanSummary([{ lo: '100', hi: '500' }], false).status, 'continuous');
+  assert.strictEqual(F.spanSummary([{ lo: '100', hi: '200' }, { lo: '300', hi: '500' }], false).gaps, 1);
+
+  const a = row(F.snowflakeForMs(Date.UTC(2026, 5, 1)));
+  const b = row(F.snowflakeForMs(Date.UTC(2026, 5, 15)));
+  const c = row(F.snowflakeForMs(Date.UTC(2026, 5, 30)));
+  const sliced = F.sliceRange([a, b, c], { fromMs: Date.UTC(2026, 5, 10), toMs: Date.UTC(2026, 5, 20) });
+  assert.strictEqual(sliced.length, 1);
+  assert.strictEqual(sliced[0].id, b.id);
+});

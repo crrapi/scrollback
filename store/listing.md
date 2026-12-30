@@ -20,7 +20,9 @@ English
 
 ## Description
 
-Scrollback keeps a copy of the Discord messages you open, so you can search them, export them and keep them.
+Scrollback keeps a local copy of the Discord messages you open, so you can search them, export them and keep them.
+
+Open source (MIT): https://github.com/crrapi/scrollback
 
 It works by reading the message lists your Discord tab already downloads. It sends no requests to Discord of its own and never touches your login token. Everything stays in your browser.
 
@@ -28,17 +30,16 @@ NO TOKEN, NO SELF-BOT
 Most Discord exporters ask you to paste your login token into a separate program, which then calls Discord's API directly. That is a self-bot, and Discord bans accounts for it. Scrollback never asks for your token and never calls the API. When it loads history, it scrolls the real chat in your tab, at a person's pace, so Discord's own client does the loading.
 
 WHAT YOU CAN DO
-• Copy a whole chat to the clipboard in one click, ready to paste into notes or an AI assistant
-• Download as Text, Markdown, HTML (with inline images), JSON or CSV
-• Load the last 7, 30 or 90 days, or the full history, with one button. Scrollback scrolls the chat for you and shows progress on the page
-• Remembers what it already saved, so repeat exports are instant and only new messages get loaded
-• Export every text channel in a server at once
-• Keep replies, edits, embeds, stickers, reactions and who reacted
-• Save the images and videos from a chat into a tidy Downloads folder
-• Browse and search every saved chat in the library page
-• Back up all saved chats to one JSON file and restore them on another computer
+• Download or copy a chat in Text, Markdown, HTML (with inline images, video and audio), JSON or CSV
+• Load the last 7, 30 or 90 days, or the full history, with one click. Scrollback scrolls the chat for you and shows progress on the page
+• Remembers gap-free stretches it already saved, so repeat exports finish instantly and only new messages get loaded
+• Export every text channel in a server into one clean HTML (with table of contents), JSON, CSV, Markdown or Text file
+• Keep replies, edits, embeds, forwarded messages, polls, stickers, reactions and who reacted
+• Save images and videos from a chat into a tidy Downloads/Scrollback folder with a resumable queue
+• Browse and search across every saved chat in the split-pane library, filter by server or custom dates, and back up or restore everything as JSON
 
 PRIVATE BY DESIGN
+• Open source at https://github.com/crrapi/scrollback
 • No account, no server, no analytics, no remote code
 • No login token, cookies or headers are read
 • Data lives in your browser profile until you delete it

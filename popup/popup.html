@@ -7,64 +7,74 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <header>
+  <header class="topbar">
     <img src="../icons/32.png" width="20" height="20" alt="">
     <h1>Scrollback</h1>
-    <button id="openLib" class="link" title="Open the library">Library</button>
+    <button id="openLib" class="ghost lib-btn" title="Open the saved chat library">Library</button>
   </header>
 
-  <div id="where" class="mut where">Reading tab…</div>
-
   <section id="main" hidden>
-    <div class="card">
-      <div class="count"><span id="count">0</span> <small>messages saved here</small></div>
-      <div id="span" class="mut small"></div>
-      <div class="row gap">
-        <button id="copy" class="primary">Copy all</button>
-        <button id="download">Download</button>
+    <div class="block">
+      <div class="chat-id">
+        <div id="where" class="chat-name">Reading tab…</div>
+        <div id="guild" class="chat-guild mut" hidden></div>
+      </div>
+
+      <div class="stats">
+        <div class="count"><span id="count" class="num">0</span> <small>messages saved</small></div>
+        <div id="span" class="mut small"></div>
+      </div>
+
+      <div class="row export-bar">
+        <button id="download" class="primary">Download</button>
+        <button id="copy">Copy</button>
         <select id="format" aria-label="Export format"></select>
       </div>
+    </div>
 
-      <div class="lbl">Load and export this chat</div>
-      <div class="row seg">
-        <button data-scope="channel" data-days="7">7d</button>
-        <button data-scope="channel" data-days="30">30d</button>
-        <button data-scope="channel" data-days="90">90d</button>
-        <button data-scope="channel" data-days="0">All</button>
-      </div>
-
-      <div id="serverBlock">
-        <div class="lbl">Every channel in this server</div>
-        <div class="row seg">
-          <button data-scope="server" data-days="7">7d</button>
-          <button data-scope="server" data-days="30">30d</button>
-          <button data-scope="server" data-days="90">90d</button>
-          <button data-scope="server" data-days="0">All</button>
+    <div class="block">
+      <div class="job-head">
+        <span class="section-label">Load and export</span>
+        <div id="scopeSwitch" class="segmented" hidden>
+          <button type="button" data-pick="channel" class="on">This chat</button>
+          <button type="button" data-pick="server">Server</button>
         </div>
+      </div>
+      <div class="row seg">
+        <button data-days="7">7d</button>
+        <button data-days="30">30d</button>
+        <button data-days="90">90d</button>
+        <button data-days="0">All</button>
       </div>
 
       <div class="row gap" id="runningRow" hidden>
-        <button id="stop" class="danger">Stop the running job</button>
+        <button id="stop" class="danger">Stop running job</button>
       </div>
 
-      <div class="row gap">
-        <button id="saveMedia">Save media from this chat</button>
+      <div class="row gap" id="mediaRow">
+        <button id="saveMedia">Save media</button>
+        <button id="cancelMedia" class="danger" hidden>Cancel</button>
       </div>
+
       <div class="row gap" id="lastRow" hidden>
-        <button id="copyLast"></button>
+        <button id="copyLast" class="last-btn"></button>
       </div>
+
       <div id="status" class="status" role="status"></div>
     </div>
   </section>
 
-  <section id="off" class="card" hidden>
-    <p>Open a channel or DM on <b>discord.com</b> in this tab. Scrollback saves messages as Discord loads them.</p>
-    <button id="openDiscord" class="primary">Open Discord</button>
+  <section id="off" class="block off-card" hidden>
+    <p id="offMsg">Open a channel or DM on <b>discord.com</b> in this tab. Scrollback saves messages as Discord loads them.</p>
+    <div class="row">
+      <button id="openDiscord" class="primary">Open Discord</button>
+      <button id="openLibOff">Open Library</button>
+    </div>
   </section>
 
   <footer class="mut small">
-    <span><span id="total">0</span> messages in <span id="chans">0</span> chats</span>
-    <span>Stored on this device only</span>
+    <span><span id="total" class="num">0</span> messages in <span id="chans" class="num">0</span> chats</span>
+    <span>Local only</span>
   </footer>
 
   <script src="../src/format.js"></script>

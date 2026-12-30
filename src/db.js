@@ -3,8 +3,8 @@
  * (same extension origin, same database). Exposes self.SBDB.
  *
  *   messages  key id, index byChannel [channel_id, sk]   (sk = zero-padded id)
- *   channels  key id  { id, guildId, title, count, oldestId, newestId, reachedStart, spans, updated }
- *   kv        key k   { k, v }   settings, last job result, schema flags
+ *   channels  key id  { id, guildId, guildName, title, count, oldestId, newestId, reachedStart, spans, updated }
+ *   kv        key k   { k, v }   settings, last job result, mediaQueue, schema flags
  *   saved     key k   attachment keys already downloaded (dedup)
  */
 (function (root) {
@@ -33,7 +33,7 @@
   }
   function done(tx) { return new Promise(function (res, rej) { tx.oncomplete = function () { res(); }; tx.onerror = tx.onabort = function () { rej(tx.error); }; }); }
   function req(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
-  function chanRange(cid) { return IDBKeyRange.bound([cid, ''], [cid, '￿']); }
+  function chanRange(cid) { return IDBKeyRange.bound([cid, ''], [cid, '\ufffd']); }
 
   async function kvGet(k, dflt) {
     var db = await open();
@@ -45,11 +45,9 @@
     tx.objectStore('kv').put({ k: k, v: v }); return done(tx);
   }
 
-  // rows: already-trimmed messages. Keeps reaction-user enrichment on rewrite.
   async function putMessages(rows) {
     if (!rows.length) return [];
     var db = await open();
-    // read old rows first so reaction-user enrichment survives the rewrite
     var rs = db.transaction('messages').objectStore('messages');
     var olds = await Promise.all(rows.map(function (r) { return req(rs.get(r.id)); }));
     var tx = db.transaction(['messages', 'channels'], 'readwrite');
@@ -63,7 +61,6 @@
       ms.put(r);
     });
     var cids = Object.keys(touched);
-    // queued after the puts, so these requests see them (IDB runs requests in order)
     cids.forEach(function (cid) {
       var range = chanRange(cid), idx = ms.index('byChannel');
       var stats = {};
@@ -106,7 +103,6 @@
     return done(tx);
   }
 
-  // record a gap-free id range; reaching lo '0' also marks the channel start
   async function addSpan(cid, span) {
     var db = await open(); var tx = db.transaction('channels', 'readwrite'); var cs = tx.objectStore('channels');
     var g = cs.get(cid);
@@ -122,11 +118,10 @@
   async function getChannel(cid) { var db = await open(); return (await req(db.transaction('channels').objectStore('channels').get(cid))) || null; }
   async function listChannels() { var db = await open(); return req(db.transaction('channels').objectStore('channels').getAll()); }
 
-  // all rows for a channel in id order, optionally only newer than a snowflake
   async function getMessages(cid, afterId) {
     var db = await open();
     var lo = afterId ? [cid, SBFormat.sortKey(afterId)] : [cid, ''];
-    var rows = await req(db.transaction('messages').objectStore('messages').index('byChannel').getAll(IDBKeyRange.bound(lo, [cid, '￿'])));
+    var rows = await req(db.transaction('messages').objectStore('messages').index('byChannel').getAll(IDBKeyRange.bound(lo, [cid, '\ufffd'])));
     rows.forEach(function (r) { delete r.sk; });
     return rows;
   }
@@ -144,10 +139,31 @@
     var db = await open(); var tx = db.transaction(['messages', 'channels', 'saved', 'kv'], 'readwrite');
     ['messages', 'channels', 'saved'].forEach(function (s) { tx.objectStore(s).clear(); });
     tx.objectStore('kv').delete('lastResult');
+    tx.objectStore('kv').delete('mediaQueue');
     return done(tx);
   }
 
-  // returns the subset of keys not yet saved and marks them saved
+  // read-only check: returns keys not yet present in `saved`
+  async function unsavedKeys(keys) {
+    if (!keys.length) return [];
+    var db = await open(); var tx = db.transaction('saved', 'readonly'); var st = tx.objectStore('saved');
+    var fresh = [], seen = {};
+    keys.forEach(function (k) {
+      if (seen[k]) return;
+      seen[k] = true;
+      var g = st.getKey(k);
+      g.onsuccess = function () { if (g.result === undefined) fresh.push(k); };
+    });
+    await done(tx);
+    return fresh;
+  }
+
+  async function markSaved(k) {
+    var db = await open(); var tx = db.transaction('saved', 'readwrite');
+    tx.objectStore('saved').put({ k: k, t: Date.now() });
+    return done(tx);
+  }
+
   async function claimSaved(keys) {
     var db = await open(); var tx = db.transaction('saved', 'readwrite'); var st = tx.objectStore('saved');
     var fresh = [];
@@ -162,6 +178,6 @@
   root.SBDB = {
     open: open, kvGet: kvGet, kvSet: kvSet, putMessages: putMessages, setReactionUsers: setReactionUsers,
     patchChannel: patchChannel, addSpan: addSpan, getChannel: getChannel, listChannels: listChannels, getMessages: getMessages,
-    deleteChannel: deleteChannel, wipe: wipe, claimSaved: claimSaved
+    deleteChannel: deleteChannel, wipe: wipe, unsavedKeys: unsavedKeys, markSaved: markSaved, claimSaved: claimSaved
   };
 })(typeof self !== 'undefined' ? self : globalThis);

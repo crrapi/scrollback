@@ -10,101 +10,167 @@
 </head>
 <body>
   <header class="top">
-    <img src="../icons/48.png" width="28" height="28" alt="">
-    <h1>Scrollback</h1>
+    <div class="brand">
+      <img src="../icons/48.png" width="26" height="26" alt="">
+      <h1>Scrollback</h1>
+      <span id="summary" class="mut summary"></span>
+    </div>
     <nav>
-      <button data-tab="chats" class="tab on">Chats</button>
+      <button data-tab="chats" class="tab on">Library</button>
       <button data-tab="settings" class="tab">Settings</button>
       <button data-tab="about" class="tab">Privacy and help</button>
     </nav>
   </header>
 
-  <main>
-    <section id="welcome" class="card welcome" hidden>
-      <h2>Scrollback is ready</h2>
-      <ol>
-        <li>Open a channel or DM on discord.com. Reload the tab once if it was already open.</li>
-        <li>Scroll as usual. Every message Discord loads is saved on this device.</li>
-        <li>Click the toolbar icon to copy or download. Use 7d, 30d, 90d or All to load more history for you.</li>
-      </ol>
-      <button id="dismissWelcome">Got it</button>
-    </section>
-
-    <section data-pane="chats">
-      <div class="bar">
-        <input id="filter" type="search" placeholder="Filter chats" aria-label="Filter chats">
-        <span id="summary" class="mut"></span>
+  <section id="welcome" class="welcome-wrap" hidden>
+    <div class="card welcome">
+      <div>
+        <h2>Scrollback is ready</h2>
+        <ol>
+          <li>Open a channel or DM on discord.com. Reload the tab once if it was already open.</li>
+          <li>Scroll as usual. Every message Discord loads is saved on this device.</li>
+          <li>Click the toolbar icon to download, copy, or load 7d / 30d / 90d / All history.</li>
+        </ol>
       </div>
-      <div id="empty" class="card mut" hidden>No saved chats yet. Open Discord and scroll a channel.</div>
-      <table id="chats" hidden>
-        <thead><tr><th>Chat</th><th class="num">Messages</th><th>Covers</th><th>Updated</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <button id="dismissWelcome" class="primary">Got it</button>
+    </div>
+  </section>
 
-      <div id="detail" class="card" hidden>
-        <div class="dhead">
-          <div><h2 id="dTitle"></h2><div id="dSub" class="mut"></div></div>
-          <button id="dClose" aria-label="Close">Close</button>
+  <section data-pane="chats" class="workspace">
+    <aside class="sidebar">
+      <div class="side-controls">
+        <div class="segmented side-mode">
+          <button type="button" id="modeChats" class="on">Chats</button>
+          <button type="button" id="modeGlobal">Search all</button>
         </div>
-        <div class="row tools">
-          <select id="dFormat" aria-label="Format"></select>
-          <select id="dRange" aria-label="Range">
-            <option value="0">Everything saved</option><option value="7">Last 7 days</option>
-            <option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option>
-          </select>
-          <button id="dDownload" class="primary">Download</button>
-          <button id="dCopy">Copy</button>
-          <button id="dMedia">Save media</button>
+
+        <div id="chatFilters">
+          <input id="filter" type="search" placeholder="Filter chats…" aria-label="Filter chats">
+          <div class="filter-row">
+            <select id="guildFilter" aria-label="Filter by server">
+              <option value="">All servers &amp; DMs</option>
+            </select>
+            <select id="sortBy" aria-label="Sort chats">
+              <option value="updated">Recent</option>
+              <option value="count">Most messages</option>
+              <option value="name">Name</option>
+            </select>
+          </div>
+          <div id="serverExportBar" class="server-export-bar" hidden>
+            <button id="exportServerBtn" class="primary">Export saved server</button>
+          </div>
+        </div>
+
+        <div id="globalSearchBox" hidden>
+          <input id="globalQuery" type="search" placeholder="Search all saved messages…" aria-label="Search all saved messages">
+          <div id="globalMeta" class="mut small-note">Type 2+ characters to search across every chat.</div>
+        </div>
+      </div>
+
+      <div id="empty" class="empty-side mut" hidden>
+        No saved chats yet. Open Discord and scroll a channel to start saving.
+      </div>
+      <div id="chats" class="chat-list" role="list"></div>
+      <div id="globalHits" class="chat-list" hidden></div>
+    </aside>
+
+    <section class="detail-pane">
+      <div id="noSelection" class="no-selection mut">
+        <div class="no-sel-inner">
+          <h2>Select a chat</h2>
+          <p>Pick any saved channel or DM on the left to read, search, or export it.</p>
+        </div>
+      </div>
+
+      <div id="detail" class="detail" hidden>
+        <div class="dhead">
+          <div class="dhead-left">
+            <button id="dClose" class="ghost back-btn" aria-label="Back to chats">Back</button>
+            <div class="dhead-titles">
+              <div class="dhead-row">
+                <h2 id="dTitle"></h2>
+              </div>
+              <div id="dSub" class="mut small-note"></div>
+            </div>
+          </div>
           <button id="dDelete" class="danger">Delete</button>
         </div>
-        <input id="dSearch" type="search" placeholder="Search messages in this chat" aria-label="Search messages">
-        <div id="dStatus" class="status" role="status"></div>
+
+        <div class="toolbar">
+          <select id="dFormat" aria-label="Export format"></select>
+          <select id="dRange" aria-label="Date range">
+            <option value="0">Everything saved</option>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="365">Last year</option>
+            <option value="custom">Custom dates</option>
+          </select>
+          <div id="customDates" class="custom-dates" hidden>
+            <input type="date" id="dFrom" aria-label="From date">
+            <span class="mut">to</span>
+            <input type="date" id="dTo" aria-label="To date">
+          </div>
+          <div class="toolbar-actions">
+            <button id="dDownload" class="primary">Download</button>
+            <button id="dCopy">Copy</button>
+            <button id="dMedia">Save media</button>
+          </div>
+        </div>
+
+        <div class="search-row">
+          <input id="dSearch" type="search" placeholder="Search messages or authors in this chat…" aria-label="Search messages">
+          <div id="dStatus" class="status" role="status"></div>
+        </div>
+
         <div id="dList" class="msgs"></div>
       </div>
     </section>
+  </section>
 
-    <section data-pane="settings" hidden>
-      <div class="card form">
-        <label>Default export format <select id="sFormat"></select></label>
-        <label>Timestamps
-          <select id="sTime"><option value="iso">ISO 8601 (UTC)</option><option value="local">Local time</option></select>
-        </label>
-        <label>Scroll speed for history jobs
-          <select id="sPace"><option value="normal">Normal</option><option value="gentle">Gentle (slower)</option></select>
-        </label>
-        <label class="check"><input type="checkbox" id="sMedia"> Also save images and videos when a 7d / 30d / 90d / All job runs</label>
-        <div id="sStatus" class="status" role="status"></div>
-      </div>
+  <main data-pane="settings" class="narrow-main" hidden>
+    <h2 class="pane-title">Settings</h2>
+    <div class="card form">
+      <label>Default export format <select id="sFormat"></select></label>
+      <label>Timestamps
+        <select id="sTime"><option value="iso">ISO 8601 (UTC)</option><option value="local">Local time</option></select>
+      </label>
+      <label>Scroll speed for history jobs
+        <select id="sPace"><option value="normal">Normal</option><option value="gentle">Gentle (slower)</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="sMedia"> Also save images and videos when a 7d / 30d / 90d / All job runs</label>
+      <div id="sStatus" class="status" role="status"></div>
+    </div>
 
-      <h3 class="lbl">Your data</h3>
-      <div class="card form">
-        <div id="usage" class="mut"></div>
-        <div class="row">
-          <button id="backup">Back up everything (JSON)</button>
-          <label class="filebtn">Restore from backup<input type="file" id="restore" accept="application/json,.json" hidden></label>
-          <button id="wipe" class="danger">Delete everything</button>
-        </div>
-        <div id="dataStatus" class="status" role="status"></div>
+    <h2 class="pane-title spaced">Your data</h2>
+    <div class="card form">
+      <div id="usage" class="mut"></div>
+      <div class="row data-actions">
+        <button id="backup" class="primary">Back up everything (JSON)</button>
+        <label class="filebtn">Restore from backup<input type="file" id="restore" accept="application/json,.json" hidden></label>
+        <button id="wipe" class="danger">Delete everything</button>
       </div>
-    </section>
+      <div id="dataStatus" class="status" role="status"></div>
+    </div>
+  </main>
 
-    <section data-pane="about" hidden>
-      <div class="card prose">
-        <h2>What Scrollback does</h2>
-        <p>Scrollback reads the message lists your Discord tab already downloads and keeps a copy in this browser. It sends no requests to Discord of its own. It never reads your login token or your request headers.</p>
-        <p>History jobs (7d, 30d, 90d, All) scroll the chat for you, the same way you would by hand. Server jobs open each text channel in the sidebar one at a time.</p>
-        <h2>Privacy</h2>
-        <p>Everything stays in this browser profile. Scrollback has no server, no analytics and no remote code. Nothing leaves your device unless you download or copy it. Delete one chat or all data at any time from this page; removing the extension also removes the data.</p>
-        <h2>Limits</h2>
-        <ul>
-          <li>Messages that arrive live while a chat is open are saved the next time Discord reloads that chat.</li>
-          <li>Edits and deletions after a message was saved do not update the saved copy until Discord loads it again.</li>
-          <li>Discord attachment links expire after about a day. Save media soon after you load a chat.</li>
-          <li>Only export chats you have the right to keep. Respect the people in them and Discord's Terms.</li>
-        </ul>
-        <p class="mut">Scrollback is not affiliated with or endorsed by Discord Inc. <span id="ver"></span></p>
-      </div>
-    </section>
+  <main data-pane="about" class="narrow-main" hidden>
+    <div class="card prose">
+      <h2>What Scrollback does</h2>
+      <p>Scrollback reads the message lists your Discord tab already downloads and keeps a copy in this browser. It sends no requests to Discord of its own. It never reads your login token or your request headers.</p>
+      <p>History jobs (7d, 30d, 90d, All) scroll the chat for you, the same way you would by hand. Server jobs open each text channel in the sidebar one at a time.</p>
+      <h2>Privacy</h2>
+      <p>Everything stays in this browser profile. Scrollback has no server, no analytics and no remote code. Nothing leaves your device unless you download or copy it. Delete one chat or all data at any time from this page; removing the extension also removes the data.</p>
+      <h2>Limits</h2>
+      <ul>
+        <li>Messages that arrive live while a chat is open are saved the next time Discord reloads that chat.</li>
+        <li>Edits and deletions after a message was saved do not update the saved copy until Discord loads it again.</li>
+        <li>Discord attachment links expire after about a day. Save media soon after you load a chat.</li>
+        <li>Only export chats you have the right to keep. Respect the people in them and Discord's Terms.</li>
+      </ul>
+      <p class="mut">Scrollback is not affiliated with or endorsed by Discord Inc. <span id="ver"></span></p>
+      <p><button id="openGuide">Open quickstart walkthrough</button></p>
+    </div>
   </main>
 
   <script src="../src/format.js"></script>

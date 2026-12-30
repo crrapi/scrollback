@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.0 (2026-12-29)
+
+- Fixed: server exports now produce a single valid HTML document (with a channel table of contents), proper multi-channel JSON, and CSV with channel columns instead of concatenating HTML docs or falling back to plain text.
+- Fixed: "Copy" in the popup now uses the selected export format instead of always copying plain text.
+- Fixed: media downloads use a persistent queue that survives service worker restarts and only marks files as saved after the download succeeds, with live progress and cancel support.
+- Fixed: instant jobs now download a file consistently (and still save for "Copy last") and check the live DOM so messages received over WebSocket aren't skipped.
+- Fixed: DM titles no longer double-prefix `@`, slow channel switches capture the real channel name, and the popup footer always shows total saved counts.
+- New: captures forwarded messages (`message_snapshots`), polls, and attachment filenames/sizes; adds stickers/reaction-users parity across Markdown/CSV and `<video>`/`<audio>`/`avif` support in HTML exports.
+- UI: refreshed popup with coverage badges, media file counts, and a compact chat/server scope switcher; rebuilt the Library as a split-pane viewer with global search across all chats, server filtering + bulk export, custom date ranges, rich message rendering, and "Load older" pagination.
+
 ## 2.0.1 (2026-11-03)
 
 - New: Scrollback remembers which stretches of a chat it saved with no gaps. A 7d / 30d / 90d / All run that is already covered copies to the clipboard instantly, with no scrolling. When new messages arrived since last time, it loads only that gap and stops. Server jobs skip channels that are already covered. Backups keep this information.
