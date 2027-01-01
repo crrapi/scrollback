@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="https://chromewebstore.google.com/detail/scrollback-chat-exporter/djjpibjdbpjgekadcfbogjmjgpfjnpgn"><b>Add to Chrome</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -71,7 +72,7 @@ History jobs still make Discord's client load pages, the same as scrolling by ha
 
 ## Install
 
-**Chrome Web Store:** in review. The link will go here once it is approved.
+**Chrome Web Store:** [install Scrollback](https://chromewebstore.google.com/detail/scrollback-chat-exporter/djjpibjdbpjgekadcfbogjmjgpfjnpgn), then reload any Discord tab you already had open.
 
 **From source:**
 
