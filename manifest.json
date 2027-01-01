@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Scrollback: Chat Exporter for Discord, No Token",
   "short_name": "Scrollback",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Export Discord chats to TXT, Markdown, HTML, JSON or CSV. No token, no self-bot. It saves only what your Discord tab already loads.",
   "minimum_chrome_version": "111",
   "permissions": ["storage", "unlimitedStorage", "downloads"],
@@ -17,7 +17,7 @@
     },
     {
       "matches": ["https://discord.com/*", "https://ptb.discord.com/*", "https://canary.discord.com/*"],
-      "js": ["src/format.js", "src/content.js"],
+      "js": ["src/format.js", "src/hud.js", "src/content.js"],
       "run_at": "document_start"
     }
   ],

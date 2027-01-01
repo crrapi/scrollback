@@ -164,3 +164,22 @@ test('spanSummary and sliceRange', () => {
   assert.strictEqual(sliced.length, 1);
   assert.strictEqual(sliced[0].id, b.id);
 });
+
+test('gapsIn finds the uncovered stretches and exports say so', () => {
+  const spans = [{ lo: '300', hi: '400' }, { lo: '100', hi: '200' }];
+  assert.deepStrictEqual(F.gapsIn(spans, '100', '400'), [{ lo: '200', hi: '300' }]);
+  assert.deepStrictEqual(F.gapsIn(spans, '0', '450'), [{ lo: '0', hi: '100' }, { lo: '200', hi: '300' }, { lo: '400', hi: '450' }]);
+  assert.deepStrictEqual(F.gapsIn([{ lo: '0', hi: '400' }], '0', '400'), []);
+  assert.deepStrictEqual(F.gapsIn([], '5', '5'), []);
+
+  const a = F.snowflakeForMs(Date.UTC(2026, 9, 3)), b = F.snowflakeForMs(Date.UTC(2026, 10, 15));
+  const rows = [row(F.snowflakeForMs(Date.UTC(2026, 11, 1)))], meta = { title: 'x', days: 90, gaps: [{ lo: a, hi: b }] };
+  const note = 'INCOMPLETE: messages may be missing from 2026-10-03 to 2026-11-15';
+  for (const k of ['txt', 'md', 'html']) {
+    assert.ok(F.render(k, rows, meta).includes(note), k);
+    assert.ok(!F.render(k, rows, { title: 'x' }).includes('INCOMPLETE'), k + ' without gaps');
+  }
+  assert.strictEqual(JSON.parse(F.json(rows, meta)).gaps[0].to, '2026-11-15T00:00:00.000Z');
+  assert.match(F.renderServer('txt', [{ id: '1', title: 'gen', rows, gaps: meta.gaps }], {}), /INCOMPLETE/);
+  assert.match(F.filename('x', 'txt', 90, true), /-90d-partial-/);
+});

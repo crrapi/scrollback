@@ -47,8 +47,15 @@
         <button data-days="0">All</button>
       </div>
 
-      <div class="row gap" id="runningRow" hidden>
-        <button id="stop" class="danger">Stop running job</button>
+      <div class="job" id="jobBox" hidden>
+        <div class="job-top"><span id="jobTitle" class="job-title"></span><span id="jobPct" class="mut num"></span></div>
+        <div id="jobTrack" class="track" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100"><div id="jobFill" class="fill"></div></div>
+        <div id="jobLine" class="small num"></div>
+        <div id="jobNote" class="small job-note"></div>
+        <div class="row gap">
+          <button id="stop">Stop and save</button>
+          <button id="again" class="primary" hidden>Keep going</button>
+        </div>
       </div>
 
       <div class="row gap" id="mediaRow">
@@ -73,7 +80,7 @@
   </section>
 
   <footer class="mut small">
-    <span><span id="total" class="num">0</span> messages in <span id="chans" class="num">0</span> chats</span>
+    <span><span id="total" class="num">0</span> messages in <span id="chans" class="num">0 chats</span></span>
     <span>Local only</span>
   </footer>
 

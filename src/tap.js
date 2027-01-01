@@ -7,6 +7,7 @@
  *   - /channels|guilds/{id}/messages/search           -> search hits
  *   - /channels/{id}/messages/{id}/reactions/{emoji}  -> who reacted (only when
  *     the user opens the reaction list, so the client fetches it)
+ * For message pages it also notes whether the load worked (status code only).
  * It makes no requests of its own and never reads request headers or tokens.
  * Results go to the isolated-world content script via window.postMessage.
  */
@@ -23,6 +24,8 @@
     } catch (e) { return null; }
   }
   function wanted(u) { var p = path(u); return !!p && (RE_MESSAGES.test(p) || RE_REACTIONS.test(p)); }
+  // the channel id when this is a message-list page, else null
+  function listCid(u) { var m = /\/channels\/(\d+)\/messages\/?$/.exec(path(u) || ''); return m ? m[1] : null; }
 
   function post(payload) {
     payload.source = TAG;
@@ -34,6 +37,16 @@
   function emojiKey(raw) {
     var d = raw; try { d = decodeURIComponent(raw); } catch (e) {}
     var c = d.indexOf(':'); return c > 0 ? d.slice(0, c) : d;
+  }
+
+  // Tell the content script how each page load went, so a history job can tell
+  // "still loading" from "failed" from "asked to slow down". Uses the status
+  // code and the retry_after field of the error body; no headers.
+  function began(u) { var c = listCid(u); if (c) post({ kind: 'load', cid: c, phase: 'start' }); }
+  function ended(u, status, body) {
+    var c = listCid(u); if (!c) return;
+    var ok = status >= 200 && status < 300, wait = !ok && body ? Number(body.retry_after) : 0;
+    post({ kind: 'load', cid: c, phase: ok ? 'ok' : 'fail', status: status || 0, retryAfter: wait > 0 ? wait : 0 });
   }
 
   function handle(u, body) {
@@ -49,20 +62,21 @@
     else if (Array.isArray(body.messages)) body.messages.forEach(function (g) { if (Array.isArray(g)) list.push.apply(list, g); else if (g) list.push(g); });
     else if (body.id) list = [body];
     list = list.filter(function (m) { return m && typeof m.id === 'string'; });
-    if (list.length) post({ kind: 'messages', urlChannelId: cid, messages: list });
+    // messages and the range they cover travel together, so a range is never
+    // remembered as saved when its messages were not
+    var span = spanOf(u, body);
+    if (list.length || span) post({ kind: 'page', urlChannelId: cid, messages: list, span: span });
   }
 
   // Every message-list page is gap-free on its own, so report the id range it
   // covers. "before=B" covers [oldest, B]; the newest page covers
   // [oldest, newest] and marks this page load's latest message. A page shorter
-  // than its limit, loaded going older, reaches the channel start (lo '0').
+  // than its limit, loaded going older, reaches the channel start (lo '0');
+  // one loaded going newer reaches the present.
   var ID = /^\d{1,21}$/;
-  function handleSpan(u, body) {
-    var p = path(u);
-    if (!p || !Array.isArray(body)) return;
-    var cm = /\/channels\/(\d+)\/messages\/?$/.exec(p);
-    if (!cm) return;
-    var q; try { q = new URL(u, location.href).searchParams; } catch (e) { return; }
+  function spanOf(u, body) {
+    if (!listCid(u) || !Array.isArray(body)) return null;
+    var q; try { q = new URL(u, location.href).searchParams; } catch (e) { return null; }
     var limit = parseInt(q.get('limit') || '50', 10) || 50;
     var lo = null, hi = null;
     body.forEach(function (m) {
@@ -72,32 +86,31 @@
       if (hi === null || v > hi) hi = v;
     });
     var short = body.length < limit, before = q.get('before'), after = q.get('after');
-    var span;
-    if (q.has('around')) {
-      if (lo === null) return;
-      span = { lo: String(lo), hi: String(hi) };
-    } else if (after !== null) {
-      if (!ID.test(after)) return;
-      span = { lo: after, hi: hi === null ? after : String(hi) };
-    } else if (before !== null) {
-      if (!ID.test(before)) return;
-      span = { lo: short ? '0' : String(lo), hi: before };
-    } else {
-      // newest page: nothing newer existed when it loaded
-      span = { lo: short ? '0' : String(lo), hi: hi === null ? '0' : String(hi), latest: true };
+    if (q.has('around')) return lo === null ? null : { lo: String(lo), hi: String(hi) };
+    if (after !== null) {
+      if (!ID.test(after)) return null;
+      return { lo: after, hi: hi === null ? after : String(hi), latest: short };
     }
-    post({ kind: 'span', cid: cm[1], span: span });
+    if (before !== null) return ID.test(before) ? { lo: short ? '0' : String(lo), hi: before } : null;
+    // newest page: nothing newer existed when it loaded
+    return { lo: short ? '0' : String(lo), hi: hi === null ? '0' : String(hi), latest: true };
   }
 
   var origFetch = window.fetch;
-  window.fetch = function (input) {
+  window.fetch = function (input, init) {
     var p = origFetch.apply(this, arguments);
     try {
       var u = typeof input === 'string' ? input : input instanceof URL ? input.href : input && input.url;
-      if (wanted(u)) p.then(function (res) {
-        if (!res.ok) return;
-        res.clone().json().then(function (j) { handle(u, j); handleSpan(u, j); }).catch(function () {});
-      }).catch(function () {});
+      if (wanted(u)) {
+        var method = (init && init.method) || (input && typeof input === 'object' && input.method) || 'GET';
+        var get = String(method).toUpperCase() === 'GET';
+        if (get) began(u);
+        p.then(function (res) {
+          return res.clone().json().catch(function () { return null; }).then(function (j) {
+            try { if (res.ok) handle(u, j); } finally { if (get) ended(u, res.status, j); }
+          });
+        }, function () { if (get) ended(u, 0, null); }).catch(function () {});
+      }
     } catch (e) {}
     return p;
   };
@@ -106,21 +119,24 @@
   var urls = new WeakMap();
   var origOpen = XP.open, origSend = XP.send;
   XP.open = function (method, url) {
-    try { urls.set(this, String(url)); } catch (e) {}
+    try { urls.set(this, { u: String(url), get: String(method).toUpperCase() === 'GET' }); } catch (e) {}
     return origOpen.apply(this, arguments);
   };
   XP.send = function () {
-    var xhr = this, u = urls.get(xhr);
+    var xhr = this, rec = urls.get(xhr);
     try {
-      if (wanted(u)) xhr.addEventListener('load', function () {
-        if (xhr.status < 200 || xhr.status >= 300) return;
-        var body = null;
-        try {
-          if (xhr.responseType === 'json') body = xhr.response;
-          else if (xhr.responseType === '' || xhr.responseType === 'text') body = JSON.parse(xhr.responseText);
-        } catch (e) { return; }
-        handle(u, body); handleSpan(u, body);
-      });
+      if (rec && wanted(rec.u)) {
+        if (rec.get) began(rec.u);
+        // loadend also fires after network errors, timeouts and aborts
+        xhr.addEventListener('loadend', function () {
+          var body = null;
+          try {
+            if (xhr.responseType === 'json') body = xhr.response;
+            else if (xhr.responseType === '' || xhr.responseType === 'text') body = JSON.parse(xhr.responseText);
+          } catch (e) {}
+          try { if (xhr.status >= 200 && xhr.status < 300) handle(rec.u, body); } finally { if (rec.get) ended(rec.u, xhr.status, body); }
+        }, { once: true });
+      }
     } catch (e) {}
     return origSend.apply(this, arguments);
   };

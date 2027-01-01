@@ -33,6 +33,9 @@ const DATA = {
 };
 
 const apiCalls = [];
+// Scripted trouble: each older-page request takes the next entry, if any.
+// { status, body } answers with an error, { delay } answers late, { hang } never.
+const faults = [];
 
 async function launch() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-e2e-'));
@@ -54,10 +57,21 @@ async function launch() {
       let m;
       if ((m = /\/reactions\//.exec(u.pathname))) return route.fulfill({ json: [{ id: '1', username: 'ann' }, { id: '2', global_name: 'Bob' }] });
       if ((m = /\/channels\/(\d+)\/messages$/.exec(u.pathname))) {
-        const all = DATA[m[1]] || [];
-        const before = u.searchParams.get('before'), limit = +u.searchParams.get('limit') || 50;
-        const start = before ? all.findIndex((x) => BigInt(x.id) < BigInt(before)) : 0;
-        return route.fulfill({ json: start < 0 ? [] : all.slice(start, start + limit) });
+        const all = DATA[m[1]] || []; // newest first
+        const q = u.searchParams, limit = +q.get('limit') || 50, big = (x) => BigInt(x.id);
+        if (q.has('before') && faults.length) {
+          const f = faults.shift();
+          if (f.hang) return;
+          if (f.abort) return route.abort('connectionreset');
+          if (f.delay) await new Promise((r) => setTimeout(r, f.delay));
+          if (f.status) return route.fulfill({ status: f.status, json: f.body || {} });
+        }
+        let out;
+        if (q.has('before')) out = all.filter((x) => big(x) < BigInt(q.get('before'))).slice(0, limit);
+        else if (q.has('after')) out = all.filter((x) => big(x) > BigInt(q.get('after'))).slice(-limit);
+        else if (q.has('around')) { const i = Math.max(0, all.findIndex((x) => x.id === q.get('around')) - limit / 2); out = all.slice(i, i + limit); }
+        else out = all.slice(0, limit);
+        return route.fulfill({ json: out });
       }
       return route.fulfill({ status: 404, json: {} });
     }
@@ -68,8 +82,10 @@ async function launch() {
 
   let [sw] = ctx.serviceWorkers();
   if (!sw) sw = await ctx.waitForEvent('serviceworker');
+  // the worker can be attached before its scripts have run
+  for (let i = 0; i < 100 && !(await sw.evaluate(() => typeof ready !== 'undefined' && typeof SBDB !== 'undefined').catch(() => false)); i++) await new Promise((r) => setTimeout(r, 50));
   const extId = sw.url().split('/')[2];
   return { ctx, sw, extId, errors, downloads };
 }
 
-module.exports = { launch, DATA, NOW, DAY, EXT, apiCalls };
+module.exports = { launch, DATA, NOW, DAY, EXT, apiCalls, faults, makeChannel, sf };

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.2.0 (2027-01-01)
+
+- Fixed: a history job could give up after a few seconds while Discord was still showing grey loading rows, then report the short file as "Saved". Jobs now tell "still loading" from "nothing older", wait, retry, and restart the message list if Discord's loader is stuck.
+- Fixed: a job ran past its cutoff when a new message arrived while the tab was open.
+- Fixed: a page that failed to save was still remembered as saved, which hid the hole for good.
+- Fixed: opening another chat during a job made it scroll the wrong one. It now pauses and offers to go back.
+- Fixed: a job started from a message link, or while viewing old messages, could miss the newest part.
+- Fixed: files added to the media queue during a download could be dropped, and expired links counted as saved.
+- Fixed: server jobs clicked voice channels. They are skipped now.
+- Fixed: "Save media" in the library ignored a custom date range, and chat titles included the server name.
+- New: an export with something missing says so at the top, has `-partial` in its name, and offers "Keep going" to finish it. Exports of saved chats list known gaps too.
+- New: jobs handle rate limits, server errors and lost connections, and keep their pace in a background tab.
+- New: messages that arrive during a job are usually picked up at the end, and the chat is left at the newest messages.
+- UI: redesigned progress card with a real progress bar, light theme support and plain status messages. The popup shows the same progress, and the toolbar icon shows a percentage.
+
 ## 2.1.0 (2026-12-29)
 
 - Fixed: server exports now produce a single valid HTML document (with a channel table of contents), proper multi-channel JSON, and CSV with channel columns instead of concatenating HTML docs or falling back to plain text.

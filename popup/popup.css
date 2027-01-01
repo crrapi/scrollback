@@ -1,4 +1,5 @@
-body { width: 348px; background: var(--surface); }
+/* Chrome shrinks body text to 75% on extension pages */
+body { width: 348px; background: var(--surface); font-size: 13px; }
 
 .topbar {
   display: flex;
@@ -41,6 +42,24 @@ body { width: 348px; background: var(--surface); }
 }
 .seg button { padding: 7px 4px; }
 .gap { margin-top: 8px; }
+
+.job { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.job-top { display: flex; justify-content: space-between; gap: 10px; }
+.job-title { font-weight: 650; overflow-wrap: anywhere; }
+.track { height: 5px; border-radius: 3px; background: var(--subtle); overflow: hidden; margin: 8px 0 6px; }
+.fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--link);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform .6s cubic-bezier(.2, .7, .3, 1);
+}
+.job.unknown .fill { transform: scaleX(1); opacity: .45; }
+.job.wait .fill, .job.partial .fill { background: var(--warn); }
+.job-note { color: var(--mut); min-height: 17px; }
+.job.wait .job-note, .job.partial .job-note { color: var(--warn); }
+.job.error .job-note { color: var(--bad); }
 #cancelMedia { flex: 0 0 auto; }
 .last-btn {
   text-align: left;

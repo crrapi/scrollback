@@ -131,7 +131,7 @@ $('exportServerBtn').onclick = async () => {
   const channels = [];
   for (const c of serverChats) {
     const rows = await SBDB.getMessages(c.id);
-    if (rows.length) channels.push({ id: c.id, title: c.title || c.id, rows });
+    if (rows.length) channels.push({ id: c.id, title: c.title || c.id, rows, gaps: rowGaps(c, rows) });
   }
   if (!channels.length) return;
   const text = F.renderServer(fmt, channels, { guildId: gid, guildName: gName, days: 0, time: settings.time });
@@ -139,7 +139,9 @@ $('exportServerBtn').onclick = async () => {
 };
 
 // ---------- global search across all chats ----------
+let searchRun = 0;
 async function runGlobalSearch() {
+  const run = ++searchRun; // a newer search replaces this one
   const q = $('globalQuery').value.trim().toLowerCase();
   if (q.length < 2) {
     $('globalMeta').textContent = 'Type 2+ characters to search across every chat.';
@@ -152,6 +154,7 @@ async function runGlobalSearch() {
   for (const c of chats) {
     if (hits.length >= MAX_HITS) break;
     const rows = await SBDB.getMessages(c.id);
+    if (run !== searchRun) return;
     for (let i = rows.length - 1; i >= 0 && hits.length < MAX_HITS; i--) {
       const m = rows[i];
       if ((m.content || '').toLowerCase().includes(q) || (m.author || '').toLowerCase().includes(q)) {
@@ -371,6 +374,10 @@ $('dRange').onchange = () => {
   $('customDates').hidden = $('dRange').value !== 'custom';
 };
 
+// what is missing between the first and last exported message
+function rowGaps(c, rows) {
+  return c.spans && c.spans.length && rows.length ? F.gapsIn(c.spans, rows[0].id, rows[rows.length - 1].id) : [];
+}
 function exportRows() {
   const val = $('dRange').value;
   if (val === 'custom') {
@@ -378,10 +385,11 @@ function exportRows() {
     const fromMs = fromVal ? Date.parse(fromVal + 'T00:00:00') : NaN;
     const toMs = toVal ? Date.parse(toVal + 'T23:59:59.999') : NaN;
     const rows = F.sliceRange(openRows, { fromMs, toMs });
-    return { days: 0, rows, meta: { title: open.title || open.id, fromMs, toMs, channelId: open.id, guildId: open.guildId, time: settings.time } };
+    return { days: 0, rows, meta: { title: open.title || open.id, fromMs, toMs, gaps: rowGaps(open, rows), channelId: open.id, guildId: open.guildId, time: settings.time } };
   }
   const days = parseInt(val, 10) || 0;
-  return { days, rows: F.sliceDays(openRows, days), meta: { title: open.title || open.id, days, channelId: open.id, guildId: open.guildId, time: settings.time } };
+  const rows = F.sliceDays(openRows, days);
+  return { days, rows, meta: { title: open.title || open.id, days, gaps: rowGaps(open, rows), channelId: open.id, guildId: open.guildId, time: settings.time } };
 }
 $('dDownload').onclick = () => {
   const fmt = $('dFormat').value, x = exportRows();
@@ -396,9 +404,8 @@ $('dCopy').onclick = async () => {
   catch (e) { flash($('dStatus'), 'Clipboard blocked. Use Download.', false); }
 };
 $('dMedia').onclick = async () => {
-  const val = $('dRange').value;
-  const days = val === 'custom' ? 0 : (parseInt(val, 10) || 0);
-  const r = await send({ type: 'saveMedia', channelId: open.id, days });
+  const { days, meta: { fromMs, toMs } } = exportRows();
+  const r = await send({ type: 'saveMedia', channelId: open.id, days, fromMs, toMs });
   if (!r || r.error) return flash($('dStatus'), 'Could not save media.', false);
   flash($('dStatus'), r.count || r.skipped ? `Saving ${r.count} files to Downloads/Scrollback/${r.skipped ? ` (${r.skipped} already saved)` : ''}` : 'No images or videos in this chat.', !!(r.count || r.skipped));
 };

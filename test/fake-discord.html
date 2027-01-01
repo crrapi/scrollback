@@ -1,17 +1,21 @@
 <!doctype html>
-<html>
+<html class="theme-dark">
 <head>
 <meta charset="utf-8">
-<title>#general | Test Server</title>
+<title>Discord | #general | Test Server</title>
 <style>
-  body { margin: 0; display: flex; height: 100vh; font: 14px system-ui; background: #313338; color: #ddd; }
-  nav { width: 220px; height: 100vh; overflow-y: auto; background: #2b2d31; }
+  body { margin: 0; display: flex; height: 100vh; font: 14px system-ui; background: #1a1a1e; color: #ddd; }
+  nav { width: 220px; height: 100vh; overflow-y: auto; background: #121214; }
   nav a { display: block; padding: 8px 12px; color: #aaa; height: 120px; }
-  main { flex: 1; display: flex; flex-direction: column; }
+  main { flex: 1; display: flex; flex-direction: column; position: relative; }
   section[class*="title"] h1 { font-size: 16px; margin: 0; padding: 12px; }
-  .scroller { flex: 1; overflow-y: auto; }
+  .scroller { flex: 1; overflow-y: auto; overflow-anchor: none; }
   ol { list-style: none; margin: 0; padding: 0; }
-  li { padding: 6px 12px; min-height: 40px; border-bottom: 1px solid #3a3c41; }
+  li { padding: 6px 12px; min-height: 40px; border-bottom: 1px solid #26262b; }
+  .wrapper > div { height: 54px; margin: 0 12px; display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+  .blob { height: 12px; border-radius: 6px; background: #2b2b31; width: 30%; }
+  .blob + .blob { width: 55%; }
+  .jumpToPresentBar_x { position: absolute; left: 12px; right: 12px; bottom: 8px; background: #33343c; padding: 6px; }
 </style>
 </head>
 <body>
@@ -19,62 +23,105 @@
 <main>
   <section class="title_x"><h1 id="h1"></h1></section>
   <div class="scroller" id="sc"><ol data-list-id="chat-messages" id="list"></ol></div>
+  <div class="jumpToPresentBar_x" id="bar" hidden><button>You're viewing older messages</button><button id="jump">Jump To Present</button></div>
 </main>
 <script>
-  // Minimal stand-in for the Discord client: a channel sidebar and a message
-  // list that fetches older pages from /api/v9 as it is scrolled up.
+  // Stand-in for the Discord client, modelled on the live one: pages of 30, a
+  // tall block of grey placeholder rows wherever there is more to load, rows
+  // dropped from the far end, a "Jump To Present" bar, and message links.
+  // window.__jam makes the history loader misbehave:
+  //   'rearm'   ignores the top until the placeholders have been off screen
+  //   'restart' ignores it until the list is restarted from the present
+  //   'dead'    never loads older messages again
   var GUILD = '111111111111111111';
-  var CHANNELS = [['222222222222222222', 'general'], ['333333333333333333', 'random'], ['444444444444444444', 'memes']];
-  var oldest = null, loading = false, done = false, cur = null;
+  var CHANNELS = [['222222222222222222', 'general'], ['333333333333333333', 'random'], ['444444444444444444', 'memes'], ['666666666666666666', 'hangout', 'voice']];
+  var LIMIT = 30, MAX = 120;
+  var msgs = [], older = false, newer = false, loading = false, cur = null, epoch = 0;
+  var sc = document.getElementById('sc'), list = document.getElementById('list');
 
   CHANNELS.forEach(function (c) {
     var a = document.createElement('a');
-    a.href = '/channels/' + GUILD + '/' + c[0]; a.textContent = c[1]; a.setAttribute('aria-label', c[1] + ' (text channel)');
-    a.onclick = function (e) { e.preventDefault(); history.pushState(null, '', a.getAttribute('href')); load(); };
+    a.href = '/channels/' + GUILD + '/' + c[0]; a.textContent = c[1]; a.setAttribute('aria-label', c[1] + (c[2] ? ' (voice channel)' : ' (text channel)'));
+    a.onclick = function (e) {
+      e.preventDefault();
+      if (c[2]) { window.__joinedVoice = true; return; }
+      history.pushState(null, '', a.getAttribute('href')); load();
+    };
     document.getElementById('side').appendChild(a);
   });
 
   function api(path) {
     // alternate XHR and fetch so both taps get exercised
-    if (Math.random() < 0.5) return fetch('/api/v9' + path).then(function (r) { return r.json(); });
-    return new Promise(function (res) {
+    if (Math.random() < 0.5) return fetch('/api/v9' + path).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+    return new Promise(function (res, rej) {
       var x = new XMLHttpRequest(); x.open('GET', 'https://discord.com/api/v9' + path); x.responseType = 'json';
-      x.onload = function () { res(x.response); }; x.send();
+      x.onload = function () { if (x.status === 200) res(x.response); else rej(new Error(x.status)); }; x.onerror = rej; x.send();
     });
   }
-  function li(m) { var el = document.createElement('li'); el.textContent = m.author.username + ': ' + m.content; return el; }
+  function grey() {
+    var w = document.createElement('div'); w.className = 'wrapper_x wrapper';
+    for (var i = 0; i < 35; i++) { var d = document.createElement('div'); d.setAttribute('aria-hidden', 'true'); d.innerHTML = '<div class="blob"></div><div class="blob"></div>'; w.appendChild(d); }
+    return w;
+  }
+  function draw() {
+    list.innerHTML = '';
+    if (older) list.appendChild(grey());
+    msgs.forEach(function (m) {
+      var el = document.createElement('li'); el.id = 'chat-messages-' + cur + '-' + m.id;
+      el.textContent = m.author.username + ': ' + m.content; list.appendChild(el);
+    });
+    if (newer) list.appendChild(grey());
+    document.getElementById('bar').hidden = !newer;
+  }
+  // redraw and keep the given message where it is on screen
+  function keep(id, change) {
+    var el = id && document.getElementById('chat-messages-' + cur + '-' + id), y = el ? el.getBoundingClientRect().top : 0;
+    change(); draw();
+    el = id && document.getElementById('chat-messages-' + cur + '-' + id);
+    if (el) sc.scrollTop += el.getBoundingClientRect().top - y;
+  }
 
   function load() {
-    var id = location.pathname.split('/')[3];
-    cur = id; oldest = null; done = false;
+    var parts = location.pathname.split('/'), id = parts[3], around = parts[4], my = ++epoch;
+    cur = id; msgs = []; older = newer = loading = false;
     var name = (CHANNELS.find(function (c) { return c[0] === id; }) || [0, 'dm'])[1];
-    document.title = '#' + name + ' | Test Server';
-    document.getElementById('h1').textContent = name;
-    var list = document.getElementById('list'); list.innerHTML = '';
-    api('/channels/' + id + '/messages?limit=50').then(function (ms) {
-      if (cur !== id) return;
-      ms.slice().reverse().forEach(function (m) { list.appendChild(li(m)); });
-      if (ms.length) oldest = ms[ms.length - 1].id;
-      var sc = document.getElementById('sc'); sc.scrollTop = sc.scrollHeight;
-      if (id === CHANNELS[0][0] && ms[0]) api('/channels/' + id + '/messages/' + ms[0].id + '/reactions/' + encodeURIComponent('🔥') + '?limit=100');
-    });
+    document.title = '(3) Discord | #' + name + ' | Test Server';
+    document.getElementById('h1').textContent = 'Test Server: ' + name;
+    draw();
+    api('/channels/' + id + '/messages?' + (around ? 'limit=' + LIMIT + '&around=' + around : 'limit=' + LIMIT)).then(function (ms) {
+      if (my !== epoch) return;
+      msgs = ms.slice().reverse(); older = ms.length === LIMIT; newer = !!around;
+      draw(); sc.scrollTop = around ? sc.scrollHeight / 2 : sc.scrollHeight;
+      if (id === CHANNELS[0][0] && ms[0] && !around) api('/channels/' + id + '/messages/' + ms[0].id + '/reactions/' + encodeURIComponent('🔥') + '?limit=100').catch(function () {});
+    }).catch(function () {});
   }
+  document.getElementById('jump').onclick = function () {
+    if (window.__jam === 'restart') window.__jam = null;
+    history.replaceState(null, '', location.pathname.split('/').slice(0, 4).join('/')); load();
+  };
 
-  document.getElementById('sc').addEventListener('scroll', function () {
-    var sc = this, id = cur;
-    if (sc.scrollTop > 200 || loading || done || !oldest) return;
-    loading = true;
-    api('/channels/' + id + '/messages?before=' + oldest + '&limit=50').then(function (ms) {
+  sc.addEventListener('scroll', function () {
+    if (loading || !msgs.length) return;
+    var top = list.firstChild, up = older && sc.scrollTop < top.offsetHeight - 100;
+    if (window.__jam === 'rearm' && older && sc.scrollTop > top.offsetHeight) window.__jam = null;
+    if (up && window.__jam) return;
+    var down = !up && newer && sc.scrollTop + sc.clientHeight > list.lastChild.offsetTop - sc.offsetTop + 100;
+    if (!up && !down) return;
+    var my = epoch; loading = true;
+    var at = up ? msgs[0].id : msgs[msgs.length - 1].id;
+    api('/channels/' + cur + '/messages?' + (up ? 'before=' : 'after=') + at + '&limit=' + LIMIT).then(function (ms) {
+      if (my !== epoch) return;
       loading = false;
-      if (cur !== id) return;
-      if (ms.length < 50) done = true;
-      if (!ms.length) return;
-      var list = document.getElementById('list'), h = sc.scrollHeight;
-      ms.forEach(function (m) { list.insertBefore(li(m), list.firstChild); });
-      oldest = ms[ms.length - 1].id;
-      sc.scrollTop += sc.scrollHeight - h;
-    });
+      keep(at, function () {
+        var page = ms.slice().reverse();
+        if (up) { msgs = page.concat(msgs); older = ms.length === LIMIT; if (msgs.length > MAX) { msgs = msgs.slice(0, MAX); newer = true; } }
+        else { msgs = msgs.concat(page); newer = ms.length === LIMIT; if (msgs.length > MAX) { msgs = msgs.slice(-MAX); older = true; } }
+      });
+      if (window.__jamAfter != null && --window.__jamAfter <= 0) { window.__jam = window.__jamKind; window.__jamAfter = null; }
+    }).catch(function () { if (my === epoch) loading = false; });
   });
+  // a message arriving over the gateway: drawn, never fetched as a page
+  window.__live = function (m) { if (!newer) { msgs.push(m); draw(); sc.scrollTop = sc.scrollHeight; } };
   load();
 </script>
 </body>

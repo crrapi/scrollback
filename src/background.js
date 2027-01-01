@@ -106,10 +106,20 @@ function trim(m, fallbackCid) {
   return row;
 }
 
-async function ingest(urlCid, messages) {
+// one message in an unexpected shape must not cost the rest of its page
+function safeTrim(m, cid) {
+  try { return trim(m, cid); } catch (e) {
+    console.warn('[Scrollback] odd message, keeping the basics', e);
+    return trim({ id: m.id, channel_id: m.channel_id, type: m.type, author: m.author, timestamp: m.timestamp, content: m.content }, cid);
+  }
+}
+async function ingest(urlCid, messages, span) {
   var rows = [];
-  for (var i = 0; i < messages.length && i < 500; i++) { var r = messages[i] && trim(messages[i], isId(urlCid) ? urlCid : null); if (r) rows.push(r); }
+  for (var i = 0; i < messages.length && i < 500; i++) { var r = messages[i] && safeTrim(messages[i], isId(urlCid) ? urlCid : null); if (r) rows.push(r); }
   await SBDB.putMessages(rows);
+  // only after the messages are safely stored
+  var ok = function (v) { return v === '0' || isId(v); };
+  if (span && isId(urlCid) && ok(span.lo) && ok(span.hi) && SBFormat.cmpId(span.lo, span.hi) <= 0) await SBDB.addSpan(urlCid, { lo: span.lo, hi: span.hi });
 }
 
 // ---------- migration from v1 (chrome.storage.local "ch:<id>" maps) ----------
@@ -165,13 +175,42 @@ async function getMediaQueue() {
   return (await SBDB.kvGet('mediaQueue', null)) || { items: [], done: 0, total: 0, failed: 0, active: false };
 }
 
-function downloadOne(url, filename) {
+// The queue is read, changed and written back in one step at a time. Downloads
+// run between steps, so files added meanwhile are never overwritten.
+var mediaLock = Promise.resolve();
+function withMediaQueue(fn) {
+  var p = mediaLock.then(async function () {
+    var q = await getMediaQueue(), out = await fn(q);
+    q.active = q.items.length > 0;
+    await SBDB.kvSet('mediaQueue', q);
+    return out;
+  });
+  mediaLock = p.catch(function () {});
+  return p;
+}
+
+function startDownload(url, filename) {
   return new Promise(function (res) {
     chrome.downloads.download({ url: url, filename: filename, conflictAction: 'uniquify', saveAs: false }, function (id) {
-      var err = chrome.runtime.lastError;
-      res(!err && typeof id === 'number');
+      res(chrome.runtime.lastError || typeof id !== 'number' ? null : id);
     });
   });
+}
+var downloadWaiters = {}; // download id -> wake function
+function findDownload(id) {
+  return new Promise(function (res) { chrome.downloads.search({ id: id }, function (r) { void chrome.runtime.lastError; res((r && r[0]) || null); }); });
+}
+// true once the file is on disk, false if it failed. Chrome says "started"
+// long before that, and an expired Discord link fails only after starting.
+async function finishDownload(id) {
+  for (var i = 0; i < 180 && !cancelMediaFlag; i++) {
+    var d = await findDownload(id);
+    if (!d || d.state === 'interrupted') return false;
+    if (d.state === 'complete') return true;
+    await new Promise(function (res) { downloadWaiters[id] = res; setTimeout(res, 5000); });
+    delete downloadWaiters[id];
+  }
+  return false;
 }
 
 async function pumpMediaQueue() {
@@ -179,35 +218,36 @@ async function pumpMediaQueue() {
   pumping = true;
   cancelMediaFlag = false;
   try {
-    while (true) {
-      var q = await getMediaQueue();
-      if (cancelMediaFlag || !q.items.length) {
-        if (q.active || cancelMediaFlag) {
-          await SBDB.kvSet('mediaQueue', { items: [], done: q.done, total: q.total, failed: q.failed, active: false });
-        }
-        break;
-      }
-      var item = q.items.shift();
-      var ok = await downloadOne(item.url, item.filename);
-      if (ok) {
-        await SBDB.markSaved(item.key);
-        q.done++;
-      } else {
-        q.failed++;
-      }
-      q.active = q.items.length > 0;
-      await SBDB.kvSet('mediaQueue', q);
-      if (q.items.length && !cancelMediaFlag) await sleep(250);
+    while (!cancelMediaFlag) {
+      var job = await withMediaQueue(function (q) { return q.items.length ? { item: q.items[0], cur: q.cur } : null; });
+      if (!job) break;
+      var item = job.item;
+      // after a worker restart, pick up the download that was already running
+      var id = job.cur && job.cur.key === item.key ? job.cur.id : await startDownload(item.url, item.filename);
+      if (id !== null) await withMediaQueue(function (q) { q.cur = { key: item.key, id: id }; });
+      var ok = id !== null && await finishDownload(id);
+      if (ok) await SBDB.markSaved(item.key);
+      await withMediaQueue(function (q) {
+        q.cur = null;
+        var at = q.items.findIndex(function (x) { return x.key === item.key; });
+        if (at < 0) return; // cancelled meanwhile
+        q.items.splice(at, 1);
+        if (ok) q.done++; else q.failed++;
+      });
+      await sleep(150);
     }
   } finally {
     pumping = false;
   }
+  // files queued right after a cancel
+  if (cancelMediaFlag && (await getMediaQueue()).items.length) pumpMediaQueue().catch(function () {});
 }
 
 // Resume any pending media queue if the MV3 service worker restarts
 ready.then(function () { pumpMediaQueue().catch(function () {}); });
 if (chrome.downloads && chrome.downloads.onChanged) {
-  chrome.downloads.onChanged.addListener(function () {
+  chrome.downloads.onChanged.addListener(function (d) {
+    if (d && downloadWaiters[d.id]) downloadWaiters[d.id]();
     if (!pumping) pumpMediaQueue().catch(function () {});
   });
 }
@@ -219,9 +259,9 @@ async function mediaCount(cid, days) {
   return { total: items.length, unsaved: fresh.length };
 }
 
-async function saveMedia(cid, days) {
+async function saveMedia(cid, opts) {
   var ch = await SBDB.getChannel(cid);
-  var rows = SBFormat.sliceDays(await SBDB.getMessages(cid), days || 0);
+  var rows = SBFormat.sliceRange(await SBDB.getMessages(cid), opts);
   var items = collectMediaItems(rows);
   var freshSet = new Set(await SBDB.unsavedKeys(items.map(function (x) { return x.key; })));
   var seenKey = new Set();
@@ -234,21 +274,13 @@ async function saveMedia(cid, days) {
   });
   var folder = 'Scrollback/' + sanitize(ch && ch.title ? SBFormat.slug(ch.title) + '-' + cid : cid);
   if (todo.length) {
-    var q = await getMediaQueue();
-    var baseDone = q.active ? q.done : 0;
-    var baseFailed = q.active ? q.failed : 0;
-    var existing = q.active ? q.items : [];
-    var existingKeys = new Set(existing.map(function (x) { return x.key; }));
-    var added = todo.filter(function (x) { return !existingKeys.has(x.key); }).map(function (x) {
-      return { url: x.u, filename: folder + '/' + sanitize(x.r.id + '_' + x.name), key: x.key };
-    });
-    var nextItems = existing.concat(added);
-    await SBDB.kvSet('mediaQueue', {
-      items: nextItems,
-      done: baseDone,
-      failed: baseFailed,
-      total: baseDone + baseFailed + nextItems.length,
-      active: nextItems.length > 0
+    await withMediaQueue(function (q) {
+      if (!q.items.length) { q.done = 0; q.failed = 0; }
+      var queued = new Set(q.items.map(function (x) { return x.key; }));
+      todo.forEach(function (x) {
+        if (!queued.has(x.key)) q.items.push({ url: x.u, filename: folder + '/' + sanitize(x.r.id + '_' + x.name), key: x.key });
+      });
+      q.total = q.done + q.failed + q.items.length;
     });
     pumpMediaQueue().catch(function () {});
   }
@@ -256,12 +288,26 @@ async function saveMedia(cid, days) {
 }
 
 // ---------- render for page jobs ----------
-async function render(cid, days, fmt, title) {
-  var s = await getSettings();
-  var ch = await SBDB.getChannel(cid);
-  var rows = SBFormat.sliceDays(await SBDB.getMessages(cid), days);
-  var meta = { title: title || (ch && ch.title) || cid, days: days, channelId: cid, guildId: ch && ch.guildId, time: s.time };
-  return { count: rows.length, text: rows.length ? SBFormat.render(fmt || s.format, rows, meta) : '' };
+// What [now back to the cutoff] is missing, going by the gap-free spans. Chats
+// saved before spans existed have none, and nothing is claimed about those.
+function gapsFor(ch, rows, days, latest, top) {
+  if (!ch || !ch.spans || !ch.spans.length) return [];
+  var hi = isId(latest) ? latest : rows.length ? rows[rows.length - 1].id : '0';
+  var gaps = SBFormat.gapsIn(ch.spans, SBFormat.cutoffId(days), hi);
+  // Discord showed nothing older, so the stretch before the oldest span is empty
+  if (top && gaps.length && SBFormat.cmpId(gaps[0].hi, ch.spans[0].lo) <= 0) gaps.shift();
+  return gaps;
+}
+async function render(m) {
+  var s = await getSettings(), days = m.days || 0, fmt = m.format || s.format;
+  var ch = await SBDB.getChannel(m.channelId);
+  var rows = SBFormat.sliceDays(await SBDB.getMessages(m.channelId), days);
+  var gaps = gapsFor(ch, rows, days, m.latest, m.top);
+  var meta = { title: m.title || (ch && ch.title) || m.channelId, days: days, channelId: m.channelId, guildId: ch && ch.guildId, time: s.time, gaps: gaps };
+  return {
+    count: rows.length, gaps: gaps, oldest: rows.length ? rows[0].id : null, newest: rows.length ? rows[rows.length - 1].id : null,
+    text: rows.length ? SBFormat.render(fmt, rows, meta) : ''
+  };
 }
 
 async function renderServerJob(m) {
@@ -276,7 +322,7 @@ async function renderServerJob(m) {
     if (!c || !isId(c.id)) continue;
     var rows = SBFormat.sliceDays(await SBDB.getMessages(c.id), days);
     if (rows.length) {
-      list.push({ id: c.id, title: c.title || c.id, rows: rows });
+      list.push({ id: c.id, title: c.title || c.id, rows: rows, gaps: gapsFor(await SBDB.getChannel(c.id), rows, days, c.latest, c.top) });
       total += rows.length;
     }
   }
@@ -291,16 +337,10 @@ async function renderServerJob(m) {
 
 // ---------- router ----------
 var HANDLERS = {
-  capture: function (m) { return ingest(m.urlChannelId, Array.isArray(m.messages) ? m.messages : []); },
+  capture: function (m) { return ingest(m.urlChannelId, Array.isArray(m.messages) ? m.messages : [], m.span); },
   reactions: function (m) {
     if (!isId(m.cid) || !isId(m.mid)) return;
     return SBDB.setReactionUsers(m.cid, m.mid, str(m.emoji, 100), (m.users || []).slice(0, 100).map(function (u) { return str(u && u.name, 100); }));
-  },
-  span: function (m) {
-    var s = m.span || {};
-    var ok = function (v) { return v === '0' || isId(v); };
-    if (!isId(m.cid) || !ok(s.lo) || !ok(s.hi) || SBFormat.cmpId(s.lo, s.hi) > 0) return;
-    return SBDB.addSpan(m.cid, { lo: s.lo, hi: s.hi });
   },
   where: function (m) {
     if (!isId(m.channelId)) return;
@@ -309,18 +349,18 @@ var HANDLERS = {
   channel: async function (m) { return { channel: await SBDB.getChannel(m.channelId) }; },
   channels: async function () { return { channels: await SBDB.listChannels() }; },
   rows: async function (m) { return { rows: await SBDB.getMessages(m.channelId) }; },
-  render: function (m) { return render(m.channelId, m.days || 0, m.format, m.title); },
+  render: function (m) { return render(m); },
   renderServer: function (m) { return renderServerJob(m); },
   mediaCount: function (m) { return mediaCount(m.channelId, m.days || 0); },
-  saveMedia: function (m) { return saveMedia(m.channelId, m.days || 0); },
+  saveMedia: function (m) { return saveMedia(m.channelId, { days: m.days || 0, fromMs: m.fromMs, toMs: m.toMs }); },
   mediaStatus: async function () {
     var q = await getMediaQueue();
     return { active: q.active, done: q.done, total: q.total, failed: q.failed, remaining: q.items.length };
   },
   cancelMedia: async function () {
     cancelMediaFlag = true;
-    var q = await getMediaQueue();
-    await SBDB.kvSet('mediaQueue', { items: [], done: q.done, total: q.total, failed: q.failed, active: false });
+    Object.keys(downloadWaiters).forEach(function (id) { downloadWaiters[id](); });
+    await withMediaQueue(function (q) { q.items = []; q.cur = null; });
     return { ok: true };
   },
   clear: async function (m) { await SBDB.deleteChannel(m.channelId); return { ok: true }; },
@@ -332,10 +372,26 @@ var HANDLERS = {
   setResult: async function (m) { await SBDB.kvSet('lastResult', { text: str(m.text, 200e6), title: str(m.title, 200), format: m.format, ts: Date.now() }); return { ok: true }; },
   getResult: async function () { return { result: await SBDB.kvGet('lastResult', null) }; }
 };
-var FIRE_AND_FORGET = { capture: 1, reactions: 1, span: 1, where: 1 };
+var FIRE_AND_FORGET = { capture: 1, reactions: 1, where: 1 };
+
+// Answered straight away, outside the storage queue.
+// wait: a timer for the page. Chrome slows timers in hidden tabs to one a
+//   minute, but not messages, so a job in a background tab keeps its pace.
+// badge: job progress on the toolbar icon of that tab.
+var DIRECT = {
+  wait: function (m, sender, reply) { setTimeout(function () { reply({ ok: true }); }, Math.min(25000, Math.max(0, Number(m.ms) || 0))); return true; },
+  badge: function (m, sender) {
+    if (!sender.tab) return;
+    var tab = sender.tab.id, done = function () { void chrome.runtime.lastError; };
+    chrome.action.setBadgeBackgroundColor({ tabId: tab, color: m.warn ? '#9a5b00' : '#3451b2' }, done);
+    chrome.action.setBadgeText({ tabId: tab, text: str(m.text, 4) }, done);
+  }
+};
 
 chrome.runtime.onMessage.addListener(function (msg, sender, reply) {
-  if (!msg || !HANDLERS[msg.type] || sender.id !== chrome.runtime.id) return;
+  if (!msg || sender.id !== chrome.runtime.id) return;
+  if (DIRECT[msg.type]) return DIRECT[msg.type](msg, sender, reply);
+  if (!HANDLERS[msg.type]) return;
   var p = ready.then(function () { return queue(function () { return HANDLERS[msg.type](msg); }); });
   if (FIRE_AND_FORGET[msg.type]) return;
   p.then(function (r) { reply(r || { ok: true }); }, function (e) { reply({ error: String(e && e.message || e) }); });

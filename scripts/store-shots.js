@@ -131,7 +131,7 @@ async function frame(ctx, file, { title, sub, note, img, w = 1280, h = 800, imgW
   const page = await ctx.newPage();
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('https://discord.com/channels/111111111111111111/222222222222222222');
-  await page.evaluate(() => { document.title = '#general | Lantern Studio'; });
+  await page.evaluate(() => { document.title = '#general | Lantern Studio'; document.getElementById('h1').textContent = 'general'; document.getElementById('bar').style.opacity = 0; });
   await sleep(1500);
   await sw.evaluate(() => SBDB.patchChannel('222222222222222222', { title: 'general', guildName: 'Lantern Studio' }));
   const pop = await ctx.newPage();

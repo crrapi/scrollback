@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto('https://discord.com/channels/111111111111111111/222222222222222222');
   await sleep(2500);
   let ch = await sw.evaluate(() => SBDB.getChannel('222222222222222222'));
-  ok(ch && ch.count === 50, 'first page captured passively: ' + (ch && ch.count));
+  ok(ch && ch.count === 30, 'first page captured passively: ' + (ch && ch.count));
   ok(ch && ch.title === 'general' && ch.guildId === '111111111111111111' && ch.guildName === 'Test Server', 'title + guild reported: ' + JSON.stringify(ch && [ch.title, ch.guildId, ch.guildName]));
   const top = await sw.evaluate(() => SBDB.getMessages('222222222222222222').then((r) => r[r.length - 1]));
   ok(top.reactionUsers && top.reactionUsers['🔥'] && top.reactionUsers['🔥'].join() === 'ann,Bob', 'reaction users captured');
@@ -49,9 +49,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const [t] = await chrome.tabs.query({ url: 'https://discord.com/*' });
     return chrome.tabs.sendMessage(t.id, { type: 'job', scope, days });
   }, [scope, days]);
+  const jobStatus = () => lib.evaluate(async () => {
+    const [t] = await chrome.tabs.query({ url: 'https://discord.com/*' });
+    return chrome.tabs.sendMessage(t.id, { type: 'jobStatus' });
+  });
+  const jobEnd = async () => { for (let i = 0; i < 400; i++) { const s = await jobStatus(); if (!s.running) return s.last; await sleep(300); } throw new Error('job did not end'); };
   const dl1 = page.waitForEvent('download', { timeout: 120e3 });
   ok((await sendJob('channel', 30)).ok, 'channel job accepted');
   ok((await sendJob('channel', 30)).busy, 'second job refused while busy');
+  const mid = await jobStatus();
+  ok(mid.running && mid.view && /general/.test(mid.view.title) && typeof mid.view.line === 'string', 'job reports live progress: ' + JSON.stringify(mid.view));
   const d1 = await dl1;
   const txt = fs.readFileSync(await d1.path(), 'utf8');
   const expect30 = DATA['222222222222222222'].filter((m) => Date.parse(m.timestamp) >= NOW - 30 * DAY).length;
@@ -59,12 +66,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(Math.abs(got30 - expect30) <= 1, `30d export has ${got30} msgs (expected ~${expect30}) as ${d1.suggestedFilename()}`);
   ok(/↳ reply to bob: parent/.test(txt) && /🔥×2 \(ann, Bob\)/.test(txt), 'export keeps replies and reaction users');
   const jobCalls = apiCalls.slice(apiBefore);
-  ok(jobCalls.every((c) => /\/channels\/222222222222222222\/messages\?before=\d+&limit=50$/.test(c)), `job made only client-style page fetches (${jobCalls.length})`);
+  ok(jobCalls.filter((c) => !/reactions/.test(c)).every((c) => /\/channels\/222222222222222222\/messages\?(before=\d+&)?limit=30$/.test(c)), `job made only client-style page fetches (${jobCalls.length})`);
+
+  ok(!/INCOMPLETE/.test(txt) && !/partial/.test(d1.suggestedFilename()), 'complete export is not marked partial');
+  const end1 = await jobEnd();
+  ok(end1.state === 'done', 'job ends as done: ' + end1.title);
+  const atEnd = await page.evaluate(() => { const s = document.getElementById('sc'); return s.scrollHeight - s.clientHeight - s.scrollTop; });
+  ok(atEnd < 5, 'chat is left at the newest messages, not on grey rows');
 
   // --- full history job reaches the start ---
   const dl2 = page.waitForEvent('download', { timeout: 300e3 });
   await sendJob('channel', 0);
   const d2 = await dl2;
+  await jobEnd();
   const all = (fs.readFileSync(await d2.path(), 'utf8').match(/^\[/gm) || []).length;
   ch = await sw.evaluate(() => SBDB.getChannel('222222222222222222'));
   ok(all === 600 && ch.count === 600 && ch.reachedStart === true, `full history: export ${all}/600, stored ${ch.count}, reachedStart=${ch.reachedStart}`);
@@ -105,12 +119,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   r = await sendJob('channel', 90);
   ok(r.ok && !r.instant, 'with 120 new messages, 90d is not instant');
   const gapTxt = fs.readFileSync(await (await dlGap).path(), 'utf8');
+  await jobEnd();
   const expect90 = DATA[GEN].filter((m) => Date.parse(m.timestamp) >= Date.now() - 90 * DAY).length;
   const got90 = (gapTxt.match(/^\[/gm) || []).length;
   const gapCalls = apiCalls.slice(before).filter((c) => c.includes('before='));
-  ok(Math.abs(got90 - expect90) <= 1 && gapCalls.length <= 3, `gap fill: ${got90}/${expect90} msgs with only ${gapCalls.length} older-page fetches`);
+  ok(Math.abs(got90 - expect90) <= 1 && gapCalls.length <= 5, `gap fill: ${got90}/${expect90} msgs with only ${gapCalls.length} older-page fetches`);
   ch = await sw.evaluate(() => SBDB.getChannel('222222222222222222'));
   ok(ch.spans.length === 1 && ch.spans[0].lo === '0' && ch.count === 720, `spans merged back into one: ${JSON.stringify(ch.spans)}, ${ch.count} stored`);
+
+  // Downloads started by the worker skip Playwright's routes, so point them at
+  // inline data. Two links are "expired" and must not be counted as saved.
+  await sw.evaluate(() => {
+    const real = startDownload; self.__asked = [];
+    self.startDownload = (url, filename) => {
+      self.__asked.push(url);
+      return real(/pic(50|100)\.png/.test(url) ? 'http://127.0.0.1:9/expired.png' : 'data:image/png;base64,iVBORw0KGgo=', filename);
+    };
+  });
 
   // --- server job (HTML format produces one valid document) ---
   await sw.evaluate(() => SBDB.kvSet('settings', { format: 'html', mediaWithJobs: true, time: 'iso', pace: 'normal' }));
@@ -121,9 +146,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(d3.suggestedFilename().endsWith('.html') && (htmlOut.match(/<!doctype html>/gi) || []).length === 1 && /#general/.test(htmlOut) && /#random/.test(htmlOut), 'server job exported general + random as single valid HTML: ' + d3.suggestedFilename());
   const random = await sw.evaluate(() => SBDB.getChannel('333333333333333333'));
   ok(random && random.count === 30, 'random channel fully captured: ' + (random && random.count));
-  await sleep(3000);
+  const srv = await jobEnd();
+  ok(srv.state === 'done' && !(await page.evaluate(() => window.__joinedVoice)), 'server job finished without joining the voice channel: ' + srv.title);
+  let media; for (let i = 0; i < 60; i++) { media = await sw.evaluate(() => HANDLERS.mediaStatus()); if (!media.active) break; await sleep(500); }
+  const wantMedia = await sw.evaluate(() => new Set(self.__asked).size);
+  ok(!media.active && media.failed === 2 && media.done === wantMedia - 2, `media queue lost nothing and noticed 2 dead links: ${JSON.stringify(media)} of ${wantMedia}`);
   const saved = await sw.evaluate(() => SBDB.open().then((db) => new Promise((r) => { const q = db.transaction('saved').objectStore('saved').count(); q.onsuccess = () => r(q.result); })));
-  ok(saved > 0, 'media saved with job: ' + saved);
+  ok(saved === media.done, 'only finished downloads count as saved: ' + saved);
 
   // --- library page ---
   await lib.reload(); await sleep(800);

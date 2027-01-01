@@ -5,7 +5,7 @@
  */
 (function (root) {
   var DISCORD_EPOCH = 1420070400000;
-  var VERSION = '2.1.0';
+  var VERSION = '2.2.0';
 
   // ---------- snowflakes ----------
   var SNOWFLAKE = /^\d{15,21}$/;
@@ -44,6 +44,25 @@
   function spanCovers(spans, fromId, toId) {
     var x = spanAt(spans, fromId);
     return !!x && cmpId(x.lo, toId) <= 0;
+  }
+  // the stretches of [lo, hi] that no span covers, oldest first
+  function gapsIn(spans, lo, hi) {
+    var out = [], at = lo;
+    if (cmpId(lo, hi) >= 0) return out;
+    (spans || []).slice().sort(function (a, b) { return cmpId(a.lo, b.lo); }).forEach(function (x) {
+      if (cmpId(x.hi, at) < 0 || cmpId(x.lo, hi) > 0) return;
+      if (cmpId(x.lo, at) > 0) out.push({ lo: at, hi: x.lo });
+      if (cmpId(x.hi, at) > 0) at = x.hi;
+    });
+    if (cmpId(at, hi) < 0) out.push({ lo: at, hi: hi });
+    return out;
+  }
+  function gapNote(gaps) {
+    if (!gaps || !gaps.length) return '';
+    var show = gaps.slice(-3).map(function (g) {
+      return (g.lo === '0' ? 'the start' : day(msFromSnowflake(g.lo))) + ' to ' + day(msFromSnowflake(g.hi));
+    });
+    return 'INCOMPLETE: messages may be missing from ' + show.join(', ') + (gaps.length > 3 ? ' and ' + (gaps.length - 3) + ' older gaps' : '');
   }
   function spanSummary(spans, reachedStart) {
     var list = Array.isArray(spans) ? spans : [];
@@ -181,7 +200,10 @@
   }
   function header(rows, meta) {
     meta = meta || {};
-    return { title: meta.title || 'Discord channel', line: rows.length + ' messages, ' + rangeLabel(meta) + ', exported ' + new Date().toISOString() };
+    return {
+      title: meta.title || 'Discord channel', note: gapNote(meta.gaps),
+      line: rows.length + ' messages, ' + rangeLabel(meta) + ', exported ' + new Date().toISOString()
+    };
   }
 
   // ---------- single-channel exporters ----------
@@ -223,7 +245,7 @@
   function text(rows, meta) {
     meta = meta || {};
     var h = header(rows, meta);
-    return '# ' + h.title + '\n# ' + h.line + '\n\n' + textRows(rows, meta) + '\n';
+    return '# ' + h.title + '\n# ' + h.line + (h.note ? '\n# ' + h.note : '') + '\n\n' + textRows(rows, meta) + '\n';
   }
 
   function markdownRows(rows, meta, dayHeading) {
@@ -267,7 +289,7 @@
   function markdown(rows, meta) {
     meta = meta || {};
     var h = header(rows, meta);
-    return ['# ' + h.title, '', '_' + h.line + '_', ''].join('\n') + markdownRows(rows, meta, '##');
+    return ['# ' + h.title, '', '_' + h.line + '_', ''].concat(h.note ? ['**' + h.note + '**', ''] : []).join('\n') + markdownRows(rows, meta, '##');
   }
 
   function csvCell(v) {
@@ -296,13 +318,18 @@
     return '\ufeff' + lines.join('\r\n') + '\r\n';
   }
 
+  function jsonGaps(gaps) {
+    return (gaps || []).map(function (g) {
+      return { from: g.lo === '0' ? null : new Date(msFromSnowflake(g.lo)).toISOString(), to: new Date(msFromSnowflake(g.hi)).toISOString() };
+    });
+  }
   function json(rows, meta) {
     meta = meta || {};
     return JSON.stringify({
       exporter: 'Scrollback', version: VERSION, exportedAt: new Date().toISOString(),
       channel: { id: meta.channelId || null, guildId: meta.guildId || null, title: meta.title || null },
       range: meta.days > 0 ? { lastDays: meta.days } : (meta.fromMs || meta.toMs ? { fromMs: meta.fromMs || null, toMs: meta.toMs || null } : 'all-captured'),
-      count: rows.length, messages: rows
+      count: rows.length, gaps: jsonGaps(meta.gaps), messages: rows
     }, null, 2);
   }
 
@@ -325,7 +352,8 @@
     '.emb,.fwd,.poll{font-size:.85rem;color:var(--mut);background:var(--card);border:1px solid var(--line);padding:.45rem .65rem;border-radius:6px;margin-top:.35rem}\n' +
     '.fwd-lbl,.poll-q{font-weight:600;color:var(--fg);margin-bottom:.15rem}.poll ul{margin:.2rem 0 0;padding-left:1.1rem}\n' +
     '.stk{font-size:.8rem;color:var(--mut);margin-top:.2rem}.rx{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.3rem;font-size:.82rem}\n' +
-    '.rx span{background:var(--chip);border-radius:8px;padding:.05rem .45rem}a{color:var(--acc)}';
+    '.rx span{background:var(--chip);border-radius:8px;padding:.05rem .45rem}a{color:var(--acc)}\n' +
+    '.gap{font-size:.85rem;border:1px solid #c98a2b;background:rgba(201,138,43,.12);border-radius:6px;padding:.5rem .7rem;margin:0 0 1rem}';
 
   function htmlShell(title, bodyHtml) {
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -387,10 +415,11 @@
     }).join('\n');
   }
 
+  function htmlNote(note) { return note ? '<div class="gap">' + esc(note) + '</div>\n' : ''; }
   function html(rows, meta) {
     meta = meta || {};
     var h = header(rows, meta);
-    return htmlShell(h.title, '<h1>' + esc(h.title) + '</h1><div class="sub">' + esc(h.line) + '</div>\n' + htmlMessages(rows, meta, 'm'));
+    return htmlShell(h.title, '<h1>' + esc(h.title) + '</h1><div class="sub">' + esc(h.line) + '</div>\n' + htmlNote(h.note) + htmlMessages(rows, meta, 'm'));
   }
 
   // ---------- multi-channel (server) exporters ----------
@@ -411,6 +440,7 @@
           return {
             channel: { id: c.id || null, guildId: meta.guildId || null, guildName: gName, title: c.title || c.id },
             count: c.rows.length,
+            gaps: jsonGaps(c.gaps),
             messages: c.rows
           };
         })
@@ -433,7 +463,7 @@
         return '<a href="#ch-' + i + '">#' + esc(c.title || c.id) + ' (' + c.rows.length + ')</a>';
       }).join('') + '</nav>';
       var sections = list.map(function (c, i) {
-        return '<section id="ch-' + i + '"><h2 class="ch-hd">#' + esc(c.title || c.id) + ' <span class="sub">(' + c.rows.length + ' messages)</span></h2>\n' +
+        return '<section id="ch-' + i + '"><h2 class="ch-hd">#' + esc(c.title || c.id) + ' <span class="sub">(' + c.rows.length + ' messages)</span></h2>\n' + htmlNote(gapNote(c.gaps)) +
           htmlMessages(c.rows, meta, 'c' + i + '-m') + '</section>';
       }).join('\n');
       return htmlShell(gName, '<h1>' + esc(gName) + '</h1><div class="sub">' + esc(sub) + '</div>\n' + toc + '\n' + sections);
@@ -442,7 +472,7 @@
     if (fmt === 'md') {
       var out = ['# ' + gName, '', '_' + sub + '_', ''];
       list.forEach(function (c) {
-        out.push('---', '', '## #' + (c.title || c.id) + ' (' + c.rows.length + ')', '', markdownRows(c.rows, meta, '###'));
+        out.push('---', '', '## #' + (c.title || c.id) + ' (' + c.rows.length + ')', '', c.gaps && c.gaps.length ? '**' + gapNote(c.gaps) + '**\n' : '', markdownRows(c.rows, meta, '###'));
       });
       return out.join('\n');
     }
@@ -450,7 +480,7 @@
     // txt
     var head = '# Server export: ' + gName + '\n# ' + sub + '\n\n';
     return head + list.map(function (c) {
-      return '# #' + (c.title || c.id) + ' (' + c.rows.length + ' messages)\n\n' + textRows(c.rows, meta);
+      return '# #' + (c.title || c.id) + ' (' + c.rows.length + ' messages)\n' + (c.gaps && c.gaps.length ? '# ' + gapNote(c.gaps) + '\n' : '') + '\n' + textRows(c.rows, meta);
     }).join('\n\n' + '='.repeat(60) + '\n\n') + '\n';
   }
 
@@ -463,14 +493,14 @@
   };
   function render(fmt, rows, meta) { return (FORMATS[fmt] || FORMATS.txt).fn(rows, meta); }
   function slug(s) { return String(s || 'channel').replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'channel'; }
-  function filename(title, fmt, days) {
+  function filename(title, fmt, days, partial) {
     var stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-    return 'discord-' + slug(title) + (days > 0 ? '-' + days + 'd' : '') + '-' + stamp + '.' + (FORMATS[fmt] ? fmt : 'txt');
+    return 'discord-' + slug(title) + (days > 0 ? '-' + days + 'd' : '') + (partial ? '-partial' : '') + '-' + stamp + '.' + (FORMATS[fmt] ? fmt : 'txt');
   }
 
   root.SBFormat = {
     VERSION: VERSION, isId: isId, sortKey: sortKey, snowflakeForMs: snowflakeForMs, msFromSnowflake: msFromSnowflake,
-    cmpId: cmpId, cutoffMs: cutoffMs, cutoffId: cutoffId, mergeSpan: mergeSpan, spanAt: spanAt, spanCovers: spanCovers,
+    cmpId: cmpId, cutoffMs: cutoffMs, cutoffId: cutoffId, mergeSpan: mergeSpan, spanAt: spanAt, spanCovers: spanCovers, gapsIn: gapsIn, gapNote: gapNote,
     spanSummary: spanSummary, parseLocation: parseLocation, rowMs: rowMs, sliceDays: sliceDays, sliceRange: sliceRange,
     isCoveredBack: isCoveredBack, esc: esc, safeUrl: safeUrl, attUrl: attUrl, attName: attName, attInfo: attInfo,
     normAttachments: normAttachments, fmtBytes: fmtBytes, isMediaUrl: isMediaUrl, normReply: normReply, day: day,

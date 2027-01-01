@@ -2,7 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 let tabId = null, here = { channelId: null, guildId: null, title: null, guildName: null }, channel = null, settings = {};
-let jobScope = 'channel', mediaPoll = null;
+let jobScope = 'channel', mediaPoll = null, jobPoll = null, wasRunning = false;
 
 const send = (msg) => new Promise((res) => chrome.runtime.sendMessage(msg, (r) => { void chrome.runtime.lastError; res(r || null); }));
 const sendTab = (msg) => new Promise((res) => chrome.tabs.sendMessage(tabId, msg, (r) => { void chrome.runtime.lastError; res(r || null); }));
@@ -13,7 +13,10 @@ function status(text, ok = true) {
   if (text) setTimeout(() => { if (s.textContent === text) s.textContent = ''; }, 4500);
 }
 const title = () => (channel && channel.title) || here.title || here.channelId;
-const meta = () => ({ title: title(), channelId: here.channelId, guildId: here.guildId, time: settings.time });
+const meta = (rows) => ({
+  title: title(), channelId: here.channelId, guildId: here.guildId, time: settings.time,
+  gaps: channel && channel.spans && channel.spans.length && rows.length ? SBFormat.gapsIn(channel.spans, rows[0].id, rows[rows.length - 1].id) : []
+});
 
 function downloadText(text, fmt, days) {
   const url = URL.createObjectURL(new Blob([text], { type: SBFormat.FORMATS[fmt].mime }));
@@ -32,13 +35,13 @@ async function refreshFooter() {
   const all = await send({ type: 'channels' });
   const list = ((all && all.channels) || []).filter((x) => x.count > 0);
   $('total').textContent = list.reduce((s, x) => s + (x.count || 0), 0).toLocaleString();
-  $('chans').textContent = list.length.toLocaleString();
+  $('chans').textContent = `${list.length.toLocaleString()} ${list.length === 1 ? 'chat' : 'chats'}`;
 }
 
 async function refreshMedia() {
   const st = await send({ type: 'mediaStatus' });
   if (st && st.active) {
-    $('saveMedia').textContent = `Saving media (${st.done}/${st.total})…`;
+    $('saveMedia').textContent = `Saving media (${st.done}/${st.total}${st.failed ? `, ${st.failed} failed` : ''})…`;
     $('saveMedia').disabled = true;
     $('cancelMedia').hidden = false;
     if (!mediaPoll) mediaPoll = setInterval(refreshMedia, 1000);
@@ -83,9 +86,56 @@ async function refresh() {
     ? `${SBFormat.day(SBFormat.msFromSnowflake(channel.oldestId))} – ${SBFormat.day(SBFormat.msFromSnowflake(channel.newestId))}${cov ? ' (' + cov.label.toLowerCase() + ')' : ''}`
     : 'Scroll the chat, or pick a range below.';
 
-  const st = await sendTab({ type: 'jobStatus' });
-  $('runningRow').hidden = !(st && st.running);
+  await refreshJob();
   await refreshMedia();
+}
+
+// Live job progress, or how the last one ended if it needs attention
+async function refreshJob() {
+  const st = await sendTab({ type: 'jobStatus' });
+  const running = !!(st && st.running);
+  const last = st && st.last && st.last.state !== 'done' && Date.now() - st.last.at < 30 * 60e3 ? st.last : null;
+  const v = running ? st.view : last;
+  const box = $('jobBox');
+  box.hidden = !v;
+  document.querySelectorAll('.seg button, #scopeSwitch button').forEach((b) => { b.disabled = running; });
+  if (v) {
+    const known = running && typeof v.frac === 'number', pct = known ? Math.floor(v.frac * 100) : null;
+    box.className = `job ${v.state || 'busy'}${running && !known ? ' unknown' : ''}`;
+    $('jobTitle').textContent = v.title || '';
+    $('jobPct').textContent = known ? pct + '%' : '';
+    $('jobTrack').hidden = !running;
+    if (known) { $('jobFill').style.transform = `scaleX(${Math.max(0.01, v.frac)})`; $('jobTrack').setAttribute('aria-valuenow', pct); }
+    else { $('jobFill').style.transform = ''; $('jobTrack').removeAttribute('aria-valuenow'); }
+    $('jobLine').textContent = v.line || '';
+    $('jobNote').textContent = v.note || '';
+    $('stop').hidden = !running;
+    $('again').hidden = running || !v.again;
+    $('again').onclick = () => runJob(v.again.scope, v.again.days);
+  }
+  if (!jobPoll) jobPoll = setInterval(refreshJob, 800);
+  if (wasRunning && !running) { // just ended: new counts, and a result to copy
+    wasRunning = false;
+    if (st && st.last && st.last.state === 'done') status(st.last.title + '.');
+    await refresh(); await initLastResult();
+  }
+  wasRunning = running;
+}
+
+async function runJob(scope, days) {
+  const r = await sendTab({ type: 'job', scope, days });
+  if (!r) return status('Reload the Discord tab, then try again.', false);
+  if (r.busy) return status('A job is already running in this tab.', false);
+  if (r.instant) {
+    const label = days > 0 ? `last ${days} days` : 'full history';
+    if (!r.count) return status(`No messages in the ${label}.`, false);
+    status(`Already saved. Downloaded ${r.count.toLocaleString()} messages (${label})` + (r.media ? ` and ${r.media} media files.` : '.') +
+      (r.newer ? ` ${r.newer} newer came in since this page loaded; reload Discord to include them.` : ''));
+    await initLastResult();
+    if (r.media) refreshMedia();
+    return;
+  }
+  await refreshJob();
 }
 
 async function initLastResult() {
@@ -150,13 +200,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     const rows = await savedRows();
     if (!rows.length) return status('Nothing saved yet. Scroll the chat first.', false);
     const fmt = sel.value;
-    copy(SBFormat.render(fmt, rows, meta()), `${rows.length.toLocaleString()} messages as ${SBFormat.FORMATS[fmt].label}`);
+    copy(SBFormat.render(fmt, rows, meta(rows)), `${rows.length.toLocaleString()} messages as ${SBFormat.FORMATS[fmt].label}`);
   };
   $('download').onclick = async () => {
     const rows = await savedRows();
     if (!rows.length) return status('Nothing saved yet.', false);
     const fmt = sel.value;
-    downloadText(SBFormat.render(fmt, rows, meta()), fmt, 0);
+    downloadText(SBFormat.render(fmt, rows, meta(rows)), fmt, 0);
     status(`Downloaded ${rows.length.toLocaleString()} messages as ${SBFormat.FORMATS[fmt].label}.`);
   };
   $('saveMedia').onclick = async () => {
@@ -171,28 +221,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     status('Media download cancelled.');
     refreshMedia();
   };
-  $('stop').onclick = async () => { await sendTab({ type: 'jobStop' }); status('Stopping…'); };
+  $('stop').onclick = async () => { await sendTab({ type: 'jobStop' }); refreshJob(); };
 
   document.querySelectorAll('.seg button').forEach((btn) => {
-    btn.onclick = async () => {
-      const scope = here.guildId ? jobScope : 'channel';
-      const days = parseInt(btn.dataset.days, 10);
-      const r = await sendTab({ type: 'job', scope, days });
-      if (!r) return status('Reload the Discord tab, then try again.', false);
-      if (r.busy) return status('A job is already running in this tab.', false);
-      if (r.instant) {
-        const label = days > 0 ? `last ${days}d` : 'full history';
-        if (!r.count) return status(`No messages in the ${label}.`, false);
-        const mTxt = r.media ? ` + ${r.media} media` : '';
-        status(`Already saved — downloaded ${r.count.toLocaleString()} messages (${label})${mTxt}.`);
-        await initLastResult();
-        if (r.media) refreshMedia();
-        return;
-      }
-      $('runningRow').hidden = false;
-      status(scope === 'server'
-        ? 'Server job started. Leave the tab open; the file downloads when it finishes.'
-        : 'Loading history. Watch the HUD on Discord; the file downloads when it finishes.');
-    };
+    btn.onclick = () => runJob(here.guildId ? jobScope : 'channel', parseInt(btn.dataset.days, 10));
   });
 });
