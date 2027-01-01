@@ -5,7 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const { chromium } = require(require.resolve('playwright', { paths: [process.env.PLAYWRIGHT_DIR || process.cwd()] }));
 
-const EXT = path.resolve(__dirname, '..');
+// EXT_DIR tests another copy, such as the unzipped store package
+const EXT = path.resolve(process.env.EXT_DIR || path.join(__dirname, '..'));
 const EPOCH = 1420070400000n;
 const sf = (ms, n) => (((BigInt(ms) - EPOCH) << 22n) + BigInt(n)).toString();
 const HOUR = 3600e3, DAY = 24 * HOUR, NOW = Date.now();
